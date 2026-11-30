@@ -24,7 +24,6 @@ uses
 const
   Version = '0.9';
   FPS = 50;
-  DefaultRamSize = 128;
 
   SpeakerSampleRate = 44100;
   SpeakerSamplesPerFrame = SpeakerSampleRate div FPS;
@@ -81,6 +80,8 @@ type
 
       TConfiguration = record
         RamSize: Integer;
+        { On-board RAM (KB), shared with the video controller }
+        OnboardRamSize: Integer;
         KeyboardLayout: TKeyboardLayout;
         BiosRom, FdcRom, HdcRom: TBytes;
         Tape: TStream;
@@ -153,7 +154,7 @@ var
   CartRomBlock, XTIDERomBlock: TRomMemoryBlock;
   FdcRomStream, XTIDERomStream: TFileStream;
   VideoController: TVideoController;
-  I: Integer;
+  I, OnboardSize: Integer;
 begin
   Result := TMachine.Create(Self);
 
@@ -176,6 +177,17 @@ begin
   SystemRam := TRamMemoryBlock.Create(
     Result, 1024 * (Configuration.RamSize - 32), RamAddress);
   Result.AddMemory(SystemRam);
+
+  { On-board DRAM is shared with the video controller, so CPU accesses to it
+    are slowed down. Its top 32 KB is remapped to B800; the rest is at the
+    bottom of the address space. RAM on expansion cards is not contended. }
+  OnboardSize := Min(Configuration.OnboardRamSize, Configuration.RamSize);
+  Result.MemoryBus.SetContended(
+    RamAddress, RamAddress + 1024 * (OnboardSize - 32) - 1, True);
+  Result.MemoryBus.SetContended(
+    VideoAddress, VideoAddress + 1024 * 32 - 1, True);
+  Result.ClockSpeed := Settings.Machine.ClockSpeed;
+  Result.ContentionTStates := Settings.Machine.ContentionTStates;
 
   BiosRomBlock := TRomMemoryBlock.Create(Result, 1024 * 8, BiosAddress);
   BiosRomBlock.LoadBytes(Configuration.BiosRom);
@@ -323,7 +335,7 @@ begin
 
   // quick check parameters
   ErrorMsg := CheckOptions('h', [
-    'help', 'ramsize:', 'keyboard:',
+    'help', 'model:', 'ramsize:', 'contention:', 'keyboard:',
     'bios-rom:', 'fdc-rom:', 'hdc-rom:',
     'tape:', 'cartridge:',
     'fda:', 'fdb:', 'hdmaster:', 'hdslave:',
@@ -373,6 +385,10 @@ begin
   FKeyboardMap := TKeyboardMap.Create;
 
   Settings.Machine.Turbo := HasOption('turbo');
+  if HasOption('contention') then
+    Settings.Machine.ContentionTStates := EnsureRange(
+      StrToFloatDef(GetOptionValue('contention'),
+        Settings.Machine.ContentionTStates, DefaultFormatSettings), 0, 100);
   Settings.Video.GrayScale := HasOption('grayscale');
   Settings.Video.ScanLines := not HasOption('no-scanlines');
   Settings.Video.TextureFilter := not HasOption('no-texture-filter');
@@ -524,6 +540,8 @@ var
   CyclesPerCassetteSample: Integer;
   TapeDelta: Double;
   FrameCpuSpeed, WaitStates, WaitRemainder, WaitAccumulator: Integer;
+  ContentionTicks: Integer;
+  ContentionActive: Boolean;
   VirtualTime, TimePerCycle, BaseTimePerSpeakerSample, TimePerSpeakerSample: Double;
 
   procedure UpdateOsd;
@@ -665,6 +683,10 @@ begin
     { Clock ticks per instruction: WaitStates, plus one more on a
       WaitRemainder/FrameCpuSpeed share of instructions, spread evenly }
     DivMod(Settings.Machine.ClockSpeed, FrameCpuSpeed, WaitStates, WaitRemainder);
+
+    { Contention only slows down the CPU at its normal speed. The tape speed
+      is calibrated without it, and turbo runs as fast as it can }
+    ContentionActive := FrameCpuSpeed = Settings.Machine.CpuSpeed;
     if WaitAccumulator >= FrameCpuSpeed then WaitAccumulator := 0;
 
     try
@@ -676,13 +698,17 @@ begin
         Computer.Tick;
         if Computer.Cpu.WaitStates <= 0 then
         begin
+          { Always taken, so that accesses don't pile up while inactive }
+          ContentionTicks := Computer.TakeContentionTicks;
+          if not ContentionActive then ContentionTicks := 0;
+
           Inc(WaitAccumulator, WaitRemainder);
           if WaitAccumulator >= FrameCpuSpeed then
           begin
             Dec(WaitAccumulator, FrameCpuSpeed);
-            Computer.Cpu.WaitStates := WaitStates + 1;
+            Computer.Cpu.WaitStates := WaitStates + 1 + ContentionTicks;
           end else
-            Computer.Cpu.WaitStates := WaitStates;
+            Computer.Cpu.WaitStates := WaitStates + ContentionTicks;
         end;
 
         if (VirtualTime - FLastAudioSampleTime) >= TimePerSpeakerSample then
@@ -1134,7 +1160,17 @@ var
   FileName: String;
 begin
   { Defaults }
-  Result.RamSize := DefaultRamSize;
+  Result.OnboardRamSize := 128;
+  if HasOption('model') then
+    case GetOptionValue('model') of
+      '128': Result.OnboardRamSize := 128;
+      '512': Result.OnboardRamSize := 512;
+    else
+      raise Exception.CreateFmt(
+        'Unknown model "%s" (expected 128 or 512)',
+        [GetOptionValue('model')]);
+    end;
+  Result.RamSize := Result.OnboardRamSize;
   Result.KeyboardLayout := kl1991;
   Result.Tape := Nil;
   Result.FloppyDiskA := Nil;
@@ -1144,7 +1180,7 @@ begin
 
   if HasOption('ramsize') then
     Result.RamSize := EnsureRange(
-      StrToIntDef(GetOptionValue('ramsize'), DefaultRamSize), 32, 640);
+      StrToIntDef(GetOptionValue('ramsize'), Result.OnboardRamSize), 32, 640);
 
   if HasOption('keyboard') then
     case GetOptionValue('keyboard') of
@@ -1316,7 +1352,13 @@ begin
   writeln('NOTE: A system BIOS ROM is required for a minimally functioning system.');
   writeln;
   writeln('Hardware Configuration:');
-  writeln('  --ramsize=<size>         Set RAM size in KB (32-640, default: 128)');
+  writeln('  --model=<128|512>        Board revision: 128 or 512 KB on-board RAM,');
+  writeln('                           shared with video (default: 128)');
+  writeln('  --ramsize=<size>         Set RAM size in KB (32-640, default: on-board');
+  writeln('                           size); RAM beyond on-board is an expansion');
+  writeln('                           card, not slowed down by video');
+  writeln('  --contention=<n>         CPU T-states lost per access to on-board RAM');
+  writeln('                           (0 disables, default: ' + FloatToStr(DefaultContentionTStates) + ')');
   writeln('  --bios-rom=<file>        Load BIOS ROM file (required for boot)');
   writeln('  --keyboard=<1991|1989>   Keyboard layout of the BIOS revision (default: 1991)');
   writeln('  --fdc-rom=<file>         Load FDC (Floppy Disk Controller) ROM');

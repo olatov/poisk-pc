@@ -64,9 +64,20 @@ type
   { TMemoryBus }
 
   TMemoryBus = class(TComponent, IMemoryBus)
+  public
+    const
+      ContentionPageBits = 12; { 4 KB granularity }
   private
     FDevices: specialize TArray<IMemoryBusDevice>;
+    FBusMaster: IMemoryBusDevice;
+    FContended: array[0..(1 shl (20 - ContentionPageBits)) - 1] of Boolean;
+    FContendedAccesses: Integer;
   public
+    { Accesses by the bus master (the CPU) to pages marked as contended are
+      counted; the machine turns the count into extra CPU wait states. }
+    property BusMaster: IMemoryBusDevice read FBusMaster write FBusMaster;
+    procedure SetContended(AFirst, ALast: TPhysicalAddress; AValue: Boolean);
+    function TakeContendedAccesses: Integer;
     procedure AttachDevice(ADevice: IMemoryBusDevice);
     procedure InvokeWrite(ADevice: IMemoryBusDevice; AAddress: TPhysicalAddress; AData: Byte);
     procedure InvokeRead(ADevice: IMemoryBusDevice; AAddress: TPhysicalAddress; out AData: Byte);
@@ -201,6 +212,22 @@ begin
   ADevice.MemoryBus := Self;
 end;
 
+procedure TMemoryBus.SetContended(
+  AFirst, ALast: TPhysicalAddress; AValue: Boolean);
+var
+  Page: Integer;
+begin
+  if ALast < AFirst then Exit;
+  for Page := AFirst shr ContentionPageBits to ALast shr ContentionPageBits do
+    FContended[Page] := AValue;
+end;
+
+function TMemoryBus.TakeContendedAccesses: Integer;
+begin
+  Result := FContendedAccesses;
+  FContendedAccesses := 0;
+end;
+
 procedure TMemoryBus.InvokeWrite(
   ADevice: IMemoryBusDevice; AAddress: TPhysicalAddress; AData: Byte);
 var
@@ -208,6 +235,9 @@ var
 begin
   if not InRange(AAddress, Low(TPhysicalAddress), High(TPhysicalAddress)) then
     raise Exception.CreateFmt('Address out of range: %.x', [AAddress]);
+
+  if (ADevice = FBusMaster) and FContended[AAddress shr ContentionPageBits] then
+    Inc(FContendedAccesses);
 
   for Device in FDevices do
     if (Device <> ADevice) then Device.OnMemoryWrite(ADevice, AAddress, AData);
@@ -220,6 +250,9 @@ var
 begin
   if not InRange(AAddress, Low(TPhysicalAddress), High(TPhysicalAddress)) then
     raise Exception.CreateFmt('Address out of range: %.x', [AAddress]);
+
+  if (ADevice = FBusMaster) and FContended[AAddress shr ContentionPageBits] then
+    Inc(FContendedAccesses);
 
   for Device in FDevices do
     if (Device <> ADevice)

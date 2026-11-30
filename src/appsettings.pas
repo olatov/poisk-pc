@@ -38,6 +38,8 @@ type
       CpuSpeed: Integer;
       Turbo: Boolean;
       Ram: Integer;
+      { Extra CPU T-states per access to on-board RAM shared with video }
+      ContentionTStates: Double;
       BiosRom: String;
     end;
 
@@ -67,6 +69,12 @@ type
     procedure Save;
   end;
 
+const
+  DefaultClockSpeed = 1250000;
+  { Uncontended instructions per second }
+  DefaultCpuSpeed = 206000;
+  DefaultContentionTStates = 2.45;
+
 var
   Settings: TSettings;
 
@@ -84,6 +92,7 @@ begin
     Config.WriteInteger('Machine', 'CpuSpeed', Machine.CpuSpeed);
     Config.WriteBool('Machine', 'Turbo', Machine.Turbo);
     Config.WriteInteger('Machine', 'RAM', Machine.Ram);
+    Config.WriteFloat('Machine', 'ContentionTStates', Machine.ContentionTStates);
     Config.WriteString('Machine', 'BiosRom', Machine.BiosRom);
 
     Config.WriteInteger('Window', 'Width', Window.Width);
@@ -117,14 +126,17 @@ begin
   Config := TIniFile.Create(AFileName);
   try
     Machine.ClockSpeed := EnsureRange(
-      Config.ReadInteger('Machine', 'ClockSpeed', 1250000),
+      Config.ReadInteger('Machine', 'ClockSpeed', DefaultClockSpeed),
       125000, 2500000);
 
     Machine.CpuSpeed := EnsureRange(
-      Config.ReadInteger('Machine', 'CpuSpeed', 250000),
+      Config.ReadInteger('Machine', 'CpuSpeed', DefaultCpuSpeed),
       125000, 2500000);
     Machine.CpuSpeed := Min(Machine.ClockSpeed, Machine.CpuSpeed);
     Machine.Turbo := Config.ReadBool('Machine', 'Turbo', False);
+    Machine.ContentionTStates := EnsureRange(
+      Config.ReadFloat('Machine', 'ContentionTStates', DefaultContentionTStates),
+      0, 100);
 
     Machine.Ram := EnsureRange(
       Config.ReadInteger('Machine', 'Ram', 640), 128, 640);
@@ -183,8 +195,9 @@ end;
 
 initialization
   Settings := TSettings.Create;
-  Settings.Machine.ClockSpeed := 1250000;
-  Settings.Machine.CpuSpeed := 250000;
+  Settings.Machine.ClockSpeed := DefaultClockSpeed;
+  Settings.Machine.CpuSpeed := DefaultCpuSpeed;
+  Settings.Machine.ContentionTStates := DefaultContentionTStates;
   Settings.Audio.Volume := 0.15;
   Settings.Video.PalletteBug := True;
   Settings.Video.ScanLines := True;

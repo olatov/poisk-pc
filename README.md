@@ -73,7 +73,11 @@ xattr -c poisk-darwin-universal
 
 ### Hardware Configuration
 ```
---ramsize=<size>       Set RAM size in KB (32-640, default:  128)
+--model=<128|512>      Board revision: 128 or 512 KB on-board RAM (default: 128)
+--ramsize=<size>       Set RAM size in KB (32-640, default: on-board size);
+                       RAM beyond on-board is an expansion card
+--contention=<n>       CPU T-states lost per access to on-board RAM
+                       (0 disables, default: 2.45)
 --bios-rom=<file>      Load BIOS ROM file (required for boot)
 --keyboard=<1991|1989> Keyboard layout of the BIOS revision (default: 1991)
 --fdc-rom=<file>       Load FDC (Floppy Disk Controller) ROM
@@ -233,6 +237,13 @@ fpc -O2 -CX -XX -Xs poisk.lpr \
 
 - **CPU**:  Intel 8088 (turbo mode available)
 - **RAM**:  Configurable (default 128 KB)
+- **Memory contention**: on-board RAM is shared with the video controller, so
+  the CPU runs slower from it than from an expansion card. 32 KB of it is
+  remapped to `B800`. The 128 KB board (`--model=128`) can take uncontended
+  expansion RAM (`--ramsize` above 128); on the 512 KB board (`--model=512`) all
+  on-board RAM is contended. The defaults reproduce real Checkit 3.0 results:
+  294 Dhrystones on a 128 KB board with a 512 KB card (`--ramsize=640`), and 212
+  on a 512 KB board.
 - **Video**: CGA-compatible (640×200 mono, 320×200 4-color)
 - **Storage**: Floppy disks (360KB ; 720KB), XT-IDE hard disks
 - **Audio**: PC Speaker with PWM

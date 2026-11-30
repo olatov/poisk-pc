@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils,
-  Cpu8088, VideoController, Hardware, Timer, Cassette,
+  Cpu8088, VideoController, Hardware, Timer, Cassette, Memory,
   FloppyDiskController, XTIDEController;
 
 type
@@ -24,19 +24,28 @@ type
     FFloppyDiskController: TFloppyDiskController;
     FInterruptController: IInterruptController;
     FIOBus: IIOBus;
-    FMemoryBus: IMemoryBus;
+    FMemoryBus: TMemoryBus;
     FTicks: QWord;
     FVideo: TVideoController;
     FTimer: TPit8253;
     FMemory: specialize TArray<IMemoryBusDevice>;
     FXTIDEController: TXTIDEController;
+    FClockSpeed: Integer;
+    FCpuClock: Integer;
+    FContentionTStates: Double;
+    FContentionTicksPerAccess: Double;
+    FContentionDebt: Double;
+    procedure UpdateContentionRate;
+    procedure SetClockSpeed(AValue: Integer);
+    procedure SetCpuClock(AValue: Integer);
+    procedure SetContentionTStates(AValue: Double);
     procedure SetCassetteDrive(AValue: TCassetteDrive);
     procedure SetCpu(AValue: TCpu8088);
     procedure SetExecutionMode(AValue: TExecutionMode);
     procedure SetFloppyDiskController(AValue: TFloppyDiskController);
     procedure SetInterruptController(AValue: IInterruptController);
     procedure SetIOBus(AValue: IIOBus);
-    procedure SetMemoryBus(AValue: IMemoryBus);
+    procedure SetMemoryBus(AValue: TMemoryBus);
     procedure OnTimerOutputChange(ASender: TObject; AChannel: Integer; AValue: Boolean);
     procedure SetTicks(AValue: QWord);
     procedure SetXTIDEController(AValue: TXTIDEController);
@@ -48,7 +57,16 @@ type
     procedure Resume;
     procedure Step;
     property Cpu: TCpu8088 read FCpu write SetCpu;
-    property MemoryBus: IMemoryBus read FMemoryBus write SetMemoryBus;
+    property MemoryBus: TMemoryBus read FMemoryBus write SetMemoryBus;
+    { Machine ticks per second }
+    property ClockSpeed: Integer read FClockSpeed write SetClockSpeed;
+    { Real CPU clock (Hz), the unit the contention penalty is given in }
+    property CpuClock: Integer read FCpuClock write SetCpuClock;
+    { Extra CPU T-states per CPU access to contended (shared video) RAM }
+    property ContentionTStates: Double read FContentionTStates write SetContentionTStates;
+    { Extra machine ticks owed for contended accesses since the last call;
+      call once per executed instruction }
+    function TakeContentionTicks: Integer;
     property IOBus: IIOBus read FIOBus write SetIOBus;
     property Video: TVideoController read FVideo write FVideo;
     property Timer: TPit8253 read FTimer write FTimer;
@@ -61,6 +79,7 @@ type
     procedure Reset;
     procedure Initialize;
     procedure AddMemory(AMemory: IMemoryBusDevice);
+    constructor Create(AOwner: TComponent); override;
   end;
 
 implementation
@@ -103,7 +122,7 @@ begin
   FIOBus := AValue;
 end;
 
-procedure TMachine.SetMemoryBus(AValue: IMemoryBus);
+procedure TMachine.SetMemoryBus(AValue: TMemoryBus);
 begin
   if FMemoryBus = AValue then Exit;
   FMemoryBus := AValue;
@@ -119,6 +138,51 @@ begin
     1: InterruptController.RaiseIrq(6);
   else;
   end;
+end;
+
+constructor TMachine.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FClockSpeed := 1250000;
+  FCpuClock := 5000000;
+end;
+
+procedure TMachine.UpdateContentionRate;
+begin
+  if FCpuClock > 0 then
+    FContentionTicksPerAccess := FContentionTStates * FClockSpeed / FCpuClock
+  else
+    FContentionTicksPerAccess := 0;
+  FContentionDebt := 0;
+end;
+
+procedure TMachine.SetClockSpeed(AValue: Integer);
+begin
+  if FClockSpeed = AValue then Exit;
+  FClockSpeed := AValue;
+  UpdateContentionRate;
+end;
+
+procedure TMachine.SetCpuClock(AValue: Integer);
+begin
+  if FCpuClock = AValue then Exit;
+  FCpuClock := AValue;
+  UpdateContentionRate;
+end;
+
+procedure TMachine.SetContentionTStates(AValue: Double);
+begin
+  if FContentionTStates = AValue then Exit;
+  FContentionTStates := AValue;
+  UpdateContentionRate;
+end;
+
+function TMachine.TakeContentionTicks: Integer;
+begin
+  FContentionDebt := FContentionDebt
+    + MemoryBus.TakeContendedAccesses * FContentionTicksPerAccess;
+  Result := Trunc(FContentionDebt);
+  FContentionDebt := FContentionDebt - Result;
 end;
 
 procedure TMachine.SetTicks(AValue: QWord);
@@ -220,6 +284,7 @@ begin
 
   IOBus.AttachDevice(Cpu);
   MemoryBus.AttachDevice(Cpu);
+  MemoryBus.BusMaster := Cpu;
 
   if Assigned(InterruptController) then
   begin
