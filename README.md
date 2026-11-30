@@ -134,6 +134,11 @@ All shortcuts require holding **F11** key:
 - **F11 + F7** — Fast-forward tape (10 seconds forward)
 - **F11 + F8** — Show current tape position
 
+While the tape is playing or recording, the CPU runs at a fixed speed close to
+a real Poisk, whatever the turbo and CPU speed settings. The BIOS tape routine
+polls for signal edges in a loop with a fixed iteration count, so it fails at
+other speeds.
+
 ### Display
 - **F11 + F** — Toggle fullscreen
 - **F11 + A** — Toggle 4:3 aspect ratio correction

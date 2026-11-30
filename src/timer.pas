@@ -109,7 +109,8 @@ type
     FLatch: Word;
     FOnChannelOutputChange: TTimerOutputNotify;
     FTapeIn: Boolean;
-    FTickBatchSize: Integer;
+    FActualFrequency: Integer;
+    FTickAccumulator: Integer;
     FSpeaker: TSpeaker;
     FSpeakerGate: Boolean;
     function GetOutput(AChannel: Integer): Boolean;
@@ -205,7 +206,11 @@ var
   I: Integer;
 begin
   inherited Create(AOwner);
-  FTickBatchSize := Round(BaseFrequency / AActualFrequency);
+  { The PIT is clocked at BaseFrequency; Tick is called at AActualFrequency.
+    FTickAccumulator spreads the ratio over calls, like a Bresenham line,
+    so the PIT keeps its real rate for any machine clock. }
+  FActualFrequency := Max(AActualFrequency, 1);
+  FTickAccumulator := 0;
 
   for I := 0 to High(FChannels) do
   begin
@@ -228,12 +233,14 @@ end;
 
 procedure TPit8253.Tick;
 var
-  ChannelNumber, I: Integer;
+  ChannelNumber: Integer;
   Channel: TChannel;
   Old: Boolean;
 begin
-  for I := 1 to FTickBatchSize do
+  Inc(FTickAccumulator, BaseFrequency);
+  while FTickAccumulator >= FActualFrequency do
   begin
+    Dec(FTickAccumulator, FActualFrequency);
     for ChannelNumber := 0 to High(FChannels) do
     begin
       Channel := FChannels[ChannelNumber];

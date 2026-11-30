@@ -67,12 +67,14 @@ procedure TCassetteDrive.Play;
 begin
   if not Assigned(FTapeStream) then Exit;
   State := csPlaying;
+  FLastSampleAge := 0;
 end;
 
 procedure TCassetteDrive.Record_;
 begin
   if not Assigned(FTapeStream) then Exit;
   State := csRecording;
+  FLastSampleAge := 0;
   FWavWriter := TWavWriter.Create;
   FWavWriter.StoreToStream(FTapeStream);
 
@@ -102,37 +104,47 @@ end;
 procedure TCassetteDrive.Tick(const ADeltaTime: Double);
 var
   Buffer: array[1..4096] of Byte;
-  SampleCount, ActualCount: Int64;
+  FrameCount, FrameSize, ByteCount, ActualCount: Int64;
   Sample: Integer;
 begin
   case State of
     csPlaying:
       begin
+        { Advance by whole sample frames and carry the remainder over,
+          so the playback rate matches the WAV rate for any machine clock }
         FLastSampleAge := FLastSampleAge + ADeltaTime;
-        SampleCount := Round(
-          FWavReader.Fmt.SampleRate * FWavReader.Fmt.Channels * FLastSampleAge);
-        if SampleCount = 0 then Exit;
+        FrameCount := Trunc(FWavReader.Fmt.SampleRate * FLastSampleAge);
+        if FrameCount = 0 then Exit;
+        FLastSampleAge := FLastSampleAge - FrameCount / FWavReader.Fmt.SampleRate;
 
-        FLastSampleAge := 0;
-        ActualCount := FWavReader.ReadBuf(Buffer, SampleCount);
-        if ActualCount < SampleCount then
+        FrameSize := Max(FWavReader.Fmt.BlockAlign,
+          FWavReader.Fmt.Channels * FWavReader.Fmt.BitsPerSample div 8);
+        FrameCount := Min(FrameCount, SizeOf(Buffer) div FrameSize);
+        ByteCount := FrameCount * FrameSize;
+
+        ActualCount := FWavReader.ReadBuf(Buffer, ByteCount);
+        if ActualCount < ByteCount then
         begin
           { End of tape }
           State := csStopped;
+          FLastSampleAge := 0;
         end;
+
+        { Take the first channel of the last whole frame read }
+        ActualCount := ActualCount - ActualCount mod FrameSize;
+        if ActualCount < FrameSize then Exit;
+        ActualCount := ActualCount - FrameSize + 1;
 
         case FWavReader.fmt.BitsPerSample of
           8:
-            if ActualCount >= 1 then
             begin
-              Sample := Buffer[1];
+              Sample := Buffer[ActualCount];
               FTapeIn := Sample > 127; { assume unsigned 8-bit }
             end;
 
           16:
-            if ActualCount >= 2 then
             begin
-              Sample := Int16(Buffer[1] or (Buffer[2] shl 8));
+              Sample := Int16(Buffer[ActualCount] or (Buffer[ActualCount + 1] shl 8));
               FTapeIn := Sample > 0; { assume signed 16-bit }
             end;
         else
@@ -145,12 +157,14 @@ begin
     csRecording:
       begin
         FLastSampleAge := FLastSampleAge + ADeltaTime;
-        SampleCount := Round(
-          FWavWriter.Fmt.SampleRate * FWavWriter.Fmt.Channels * ADeltaTime);
-        if SampleCount = 0 then Exit;
+        FrameCount := Trunc(FWavWriter.Fmt.SampleRate * FLastSampleAge);
+        if FrameCount = 0 then Exit;
+        FLastSampleAge := FLastSampleAge - FrameCount / FWavWriter.Fmt.SampleRate;
 
-        FillByte(Buffer, SampleCount, IfThen(FTapeOut, 255, 0));
-        FWavWriter.WriteBuf(Buffer, SampleCount);
+        { 8-bit mono: one byte per frame }
+        FrameCount := Min(FrameCount, SizeOf(Buffer));
+        FillByte(Buffer, FrameCount, IfThen(FTapeOut, 255, 0));
+        FWavWriter.WriteBuf(Buffer, FrameCount);
       end;
   else;
   end;

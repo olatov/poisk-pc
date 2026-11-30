@@ -508,6 +508,13 @@ procedure TApplication.RunMachine;
 
 const
   TapeFrequency = 8000;
+  { CPU speed (instructions per second) during tape I/O, whatever the
+    CpuSpeed and turbo settings. The BIOS waits for a tape edge with a
+    100-iteration polling loop (F95A: in/and/cmp/loope): above ~850K
+    instr/s it times out before the 474 us half-period of a 1-bit, and
+    well below this speed it falls behind the 237 us half-period of a
+    0-bit. 400K gives a ~1 ms timeout, close to a real 5 MHz Poisk. }
+  TapeCpuSpeed = 400000;
 var
   LinesLoc, I, Underruns, CyclesPerSpeakerSample: Integer;
   LinesCount: Single = 400.0;
@@ -516,7 +523,7 @@ var
   TargetRectangle: TRectangle;
   CyclesPerCassetteSample: Integer;
   TapeDelta: Double;
-  WaitStates, InitialWaitStates: Integer;
+  FrameCpuSpeed, WaitStates, WaitRemainder, WaitAccumulator: Integer;
   VirtualTime, TimePerCycle, BaseTimePerSpeakerSample, TimePerSpeakerSample: Double;
 
   procedure UpdateOsd;
@@ -590,7 +597,7 @@ begin
   if Assigned(FTapeStream) then
     Computer.CassetteDrive.LoadTape(FTapeStream);
 
-  CyclesPerCassetteSample := Settings.Machine.ClockSpeed div TapeFrequency - 4;
+  CyclesPerCassetteSample := Max(1, Settings.Machine.ClockSpeed div TapeFrequency - 4);
   TapeDelta := CyclesPerCassetteSample / Settings.Machine.ClockSpeed;
 
   HideCursor;
@@ -603,10 +610,7 @@ begin
 
   CyclesPerSpeakerSample := (CyclesPerFrame div SpeakerSamplesPerFrame);
 
-  DivMod(
-    Settings.Machine.ClockSpeed, Settings.Machine.CpuSpeed,
-    WaitStates, InitialWaitStates);
-  InitialWaitStates := InitialWaitStates div FPS;
+  WaitAccumulator := 0;
 
   while not (WindowShouldClose or Terminated) do
   begin
@@ -639,7 +643,8 @@ begin
 
     if Computer.CassetteDrive.State in [csPlaying, csRecording] then
     begin
-      CyclesPerCassetteSample := Settings.Machine.ClockSpeed div Computer.CassetteDrive.SampleRate;
+      CyclesPerCassetteSample := Max(1,
+        Settings.Machine.ClockSpeed div Computer.CassetteDrive.SampleRate);
       TapeDelta := CyclesPerCassetteSample / Settings.Machine.ClockSpeed;
 
       SetWindowTitle(PChar(
@@ -650,7 +655,18 @@ begin
         ])));
     end;
 
-    Computer.Cpu.WaitStates := IfThen(Settings.Machine.Turbo, 0, InitialWaitStates);
+    if Computer.CassetteDrive.State in [csPlaying, csRecording] then
+      FrameCpuSpeed := Min(TapeCpuSpeed, Settings.Machine.ClockSpeed)
+    else if Settings.Machine.Turbo then
+      FrameCpuSpeed := Settings.Machine.ClockSpeed
+    else
+      FrameCpuSpeed := Settings.Machine.CpuSpeed;
+
+    { Clock ticks per instruction: WaitStates, plus one more on a
+      WaitRemainder/FrameCpuSpeed share of instructions, spread evenly }
+    DivMod(Settings.Machine.ClockSpeed, FrameCpuSpeed, WaitStates, WaitRemainder);
+    if WaitAccumulator >= FrameCpuSpeed then WaitAccumulator := 0;
+
     try
       for I := 0 to CyclesPerFrame - 1 do
       begin
@@ -658,8 +674,16 @@ begin
 
         VirtualTime := VirtualTime + TimePerCycle;
         Computer.Tick;
-        if (Computer.Cpu.WaitStates <= 0) and not Settings.Machine.Turbo then
-          Computer.Cpu.WaitStates := WaitStates;
+        if Computer.Cpu.WaitStates <= 0 then
+        begin
+          Inc(WaitAccumulator, WaitRemainder);
+          if WaitAccumulator >= FrameCpuSpeed then
+          begin
+            Dec(WaitAccumulator, FrameCpuSpeed);
+            Computer.Cpu.WaitStates := WaitStates + 1;
+          end else
+            Computer.Cpu.WaitStates := WaitStates;
+        end;
 
         if (VirtualTime - FLastAudioSampleTime) >= TimePerSpeakerSample then
         begin
