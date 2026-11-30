@@ -164,7 +164,7 @@ begin
   Result.IOBus := TIOBus.Create(Result);
 
   { Interrupt controller }
-  Result.InterrptController := TPic8259.Create(Result, 8);
+  Result.InterruptController := TPic8259.Create(Result, 8);
 
   { Timer }
   Result.Timer := TPit8253.Create(Result, Settings.Machine.ClockSpeed);

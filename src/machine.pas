@@ -22,7 +22,7 @@ type
     FCpu: TCpu8088;
     FExecutionMode: TExecutionMode;
     FFloppyDiskController: TFloppyDiskController;
-    FInterrptController: IInterruptController;
+    FInterruptController: IInterruptController;
     FIOBus: IIOBus;
     FMemoryBus: IMemoryBus;
     FTicks: QWord;
@@ -34,7 +34,7 @@ type
     procedure SetCpu(AValue: TCpu8088);
     procedure SetExecutionMode(AValue: TExecutionMode);
     procedure SetFloppyDiskController(AValue: TFloppyDiskController);
-    procedure SetInterrptController(AValue: IInterruptController);
+    procedure SetInterruptController(AValue: IInterruptController);
     procedure SetIOBus(AValue: IIOBus);
     procedure SetMemoryBus(AValue: IMemoryBus);
     procedure OnTimerOutputChange(ASender: TObject; AChannel: Integer; AValue: Boolean);
@@ -52,7 +52,7 @@ type
     property IOBus: IIOBus read FIOBus write SetIOBus;
     property Video: TVideoController read FVideo write FVideo;
     property Timer: TPit8253 read FTimer write FTimer;
-    property InterrptController: IInterruptController read FInterrptController write SetInterrptController;
+    property InterruptController: IInterruptController read FInterruptController write SetInterruptController;
     property CassetteDrive: TCassetteDrive read FCassetteDrive write SetCassetteDrive;
     property FloppyDiskController: TFloppyDiskController read FFloppyDiskController write SetFloppyDiskController;
     property XTIDEController: TXTIDEController read FXTIDEController write SetXTIDEController;
@@ -85,10 +85,10 @@ begin
   FFloppyDiskController := AValue;
 end;
 
-procedure TMachine.SetInterrptController(AValue: IInterruptController);
+procedure TMachine.SetInterruptController(AValue: IInterruptController);
 begin
-  if FInterrptController = AValue then Exit;
-  FInterrptController := AValue;
+  if FInterruptController = AValue then Exit;
+  FInterruptController := AValue;
 end;
 
 procedure TMachine.SetCassetteDrive(AValue: TCassetteDrive);
@@ -115,8 +115,8 @@ begin
   if not AValue then Exit;
 
   case AChannel of
-    0: InterrptController.RaiseIrq(0);
-    1: InterrptController.RaiseIrq(6);
+    0: InterruptController.RaiseIrq(0);
+    1: InterruptController.RaiseIrq(6);
   else;
   end;
 end;
@@ -137,7 +137,7 @@ procedure TMachine.Tick;
 begin
   Inc(FTicks);
 
-  if Assigned(InterrptController) then InterrptController.Tick;
+  if Assigned(InterruptController) then InterruptController.Tick;
   Cpu.Tick;
   if Assigned(Timer) then Timer.Tick;
   if Assigned(Video) then Video.Tick;
@@ -221,10 +221,10 @@ begin
   IOBus.AttachDevice(Cpu);
   MemoryBus.AttachDevice(Cpu);
 
-  if Assigned(InterrptController) then
+  if Assigned(InterruptController) then
   begin
-    IOBus.AttachDevice(InterrptController);
-    InterrptController.AttachCpu(Cpu);
+    IOBus.AttachDevice(InterruptController);
+    InterruptController.AttachCpu(Cpu);
   end;
 
   if Assigned(FVideo) then
@@ -238,7 +238,7 @@ begin
     { Todo: wire through a i8255 }
     IOBus.AttachDevice(FTimer);
 
-    if Assigned(InterrptController) then
+    if Assigned(InterruptController) then
       FTimer.OnChannelOutputChange := @OnTimerOutputChange;
   end;
 
