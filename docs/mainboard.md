@@ -186,6 +186,7 @@ No 6845. All timing is made by counters and PROMs.
        | A7 | port 68h bit 5 | **intensity**: adds I to all four colours, including the background |
 
      - Compared with CGA 3D9h (bit 4 = intensity, bit 5 = palette), **bits 4 and 5 are swapped**. That is probably what the old "palette bug" setting in the emulator was imitating **(?)**. The setting has since been removed, because colours now come from the PROM. It's worth re-checking the [168]/[169] wiring at U50 pins 1 and 15.
+     - **Evidence from real-hardware videos:** 1989 boards show the BIOS text menu in yellow on black. The 1989 BIOS writes 68h = C0h for mode 3 (hi-res and page set, bits 4 and 5 clear). With A6 = PA4 as read above, that selects table row 20h, which gives light gray or green text. The only hi-res row with black background and R+G text is row 60h, entries 62h/63h = 03. That implies A6 is driven by the **page bit, PA6**, which is set in text modes. This needs re-checking on the 1989 sheet.
      - **Hi-res tables (A5 = 1, entries 20–3F and 60–7F):**
        - Entries 0 and 1 of each group are the background; entries 2 and 3 are foreground colours chosen per background.
        - Example: background black gives white (07), background white gives black (00).

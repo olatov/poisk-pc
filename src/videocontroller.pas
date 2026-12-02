@@ -15,15 +15,15 @@ const
   CGACyan = $AAAA00;
   CGARed = $0000AA;
   CGAMagenta = $AA00AA;
-  CGABrown = $0055AA;
+  CGABrown = $00AAAA; { Poisk has no "Brown correction" on the RGB output, assume Yellow }
   CGALightGray = $AAAAAA;
   CGADarkGray = $555555;
-  CGABrightBlue = $FF0000;
-  CGABrightGreen = $00FF00;
-  CGABrightCyan = $FFFF00;
-  CGABrightRed = $0000FF;
-  CGABrightMagenta = $FF00FF;
-  CGAYellow = $55FFFF;
+  CGABrightBlue = $5555FF;
+  CGABrightGreen = $55FF55;
+  CGABrightCyan = $FFFF55;
+  CGABrightRed = $5555FF;
+  CGABrightMagenta = $FF55FF;
+  CGABrightYellow = $55FFFF;
   CGAWhite = $FFFFFF;
 
 type
@@ -38,13 +38,13 @@ const
     CGABlack, CGABlue, CGAGreen, CGACyan,
     CGARed, CGAMagenta, CGABrown, CGALightGray,
     CGADarkGray, CGABrightBlue, CGABrightGreen, CGABrightCyan,
-    CGABrightRed, CGABrightMagenta, CGAYellow, CGAWhite
+    CGABrightRed, CGABrightMagenta, CGABrightYellow, CGAWhite
   );
 
   RGBIColors: array[0..15] of TColor = (
     CGABlack, CGARed, CGAGreen, CGABrown,
     CGABlue, CGAMagenta, CGACyan, CGALightGray,
-    CGADarkGray, CGABrightRed, CGABrightGreen, CGAYellow,
+    CGADarkGray, CGABrightRed, CGABrightGreen, CGABrightYellow,
     CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
   );
 
