@@ -336,3 +336,36 @@ But on the sheets, D31 port A drives the **keyboard rows** and D72 port A carrie
 - In 640 mode, attribute = COLEN · bit 7. It feeds PROM A0, and the pixel feeds A1.
 - VEN is not modelled: the BIOS leaves it at 0 after set-mode.
 - The 6Ah register starts at C0h, which models an unprogrammed PPI whose inputs float high. This lets ROMs that never write 6Ah, such as the demo ROM, show bit 7.
+
+## Rev. 1991 board: composite VIDEO luminance
+
+Read from the output sheet (D82, VT2) and simulated with a piecewise-linear model. The colours below are computed, not measured.
+
+**Network:**
+- Each colour node is a D82 open-collector inverter output (CR/, CG/, CB/ in) with a pull-up:
+
+  | Colour | Pull-up |
+  |---|---|
+  | R | R72 6.8K |
+  | G | R75 3.6K |
+  | B | R76 3.6K |
+
+- Each colour node drives the summing node through a diode (VD8, VD9, VD10, diode-OR).
+- The summing node has R78 2.4K to VCC, R79 620 Ω to ground, and R81 200 Ω to the SYNC open-collector output. It feeds the VT2 emitter follower, which drives 75 Ω.
+- Intensity (R80 200 Ω pull-up) reaches the colour nodes **only** through 5.1K + diode (R67/VD5, R73/VD6, R77/VD7). It raises colours that are on and **cannot lift the output by itself**.
+- The topology assumes the wire crossings at the pull-up and diode verticals are junctions. The scan has no clear dots there.
+
+**Levels (normalised, black 0, white 1):**
+
+| Colour | HW | Colour | HW |
+|---|---|---|---|
+| black | 0.00 | dark gray | **0.00** |
+| red | 0.18 | bright red | 0.33 |
+| green | 0.33 | bright green | 0.46 |
+| brown | 0.47 | yellow | 0.70 |
+| blue | 0.33 | bright blue | 0.46 |
+| magenta | 0.47 | bright magenta | 0.70 |
+| cyan | 0.60 | bright cyan | 0.80 |
+| light gray | 0.72 | white | 1.00 |
+
+Blue weighs the same as green: both have 3.6K pull-ups. Red weighs about half as much. Dark gray is identical to black.

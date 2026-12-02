@@ -48,6 +48,15 @@ const
     CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
   );
 
+  { Composite VIDEO output levels of the rev. 1991 board (D82/VT2 resistor-diode
+    mixer), simulated from the schematic. Blue weighs as much as green (equal 3.6K
+    pull-ups), red about half; intensity only brightens colours that are on, so
+    dark gray is black. See docs/mainboard.md. }
+  RGBIGrayLevels: array[0..15] of TColor = (
+    $000000, $2E2E2E, $545454, $787878, $545454, $787878, $999999, $B8B8B8,
+    $000000, $545454, $757575, $B3B3B3, $757575, $B3B3B3, $CCCCCC, $FFFFFF
+  );
+
 type
   { TVideoController }
 
@@ -104,6 +113,7 @@ type
     FIOBus: IIOBus;
     FMemoryBus: IMemoryBus;
     FNmiTrigger: INmiTrigger;
+    FGrayscale: Boolean;
     FFrameTicks, FLineTicks: QWord;
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
     function GetBackgroundColor: TColor;
@@ -116,6 +126,8 @@ type
     property SelectedRegister: Byte read FSelectedRegister write SetSelectedRegister;
   public
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
+    { Show the composite VIDEO output levels instead of RGBI colours }
+    property Grayscale: Boolean read FGrayscale write FGrayscale;
     property ScanLines[ANumber: TVideoRows]: TScanLine read GetScanLines;
     property BackgroundColor: TColor read GetBackgroundColor;
 
@@ -205,6 +217,7 @@ const
   );
 var
   ByteIndex: Byte = 0;
+  Index: Byte;
   P68: Byte;
 begin
   ByteIndex.Bits[0] := AColorIndex.Bits[1];
@@ -219,7 +232,11 @@ begin
   ByteIndex.Bits[7] := P68.Bits[5];
 
   { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
-  Result := RGBIColors[(not U50ROM[ByteIndex]) and $0F];
+  Index := (not U50ROM[ByteIndex]) and $0F;
+  if Grayscale then
+    Result := RGBIGrayLevels[Index]
+  else
+    Result := RGBIColors[Index];
 end;
 
 procedure TVideoController.ActivateTrap(

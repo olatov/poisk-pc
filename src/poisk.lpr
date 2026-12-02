@@ -526,7 +526,7 @@ var
   LinesLoc, I, Underruns, CyclesPerSpeakerSample: Integer;
   LinesCount: Single = 400.0;
   PrevTicks: QWord = 0;
-  ScanlinesEnabled, GrayscaleEnabled, CyclesPerFrame: Integer;
+  ScanlinesEnabled, CyclesPerFrame: Integer;
   TargetRectangle: TRectangle;
   CyclesPerCassetteSample: Integer;
   TapeDelta: Double;
@@ -633,12 +633,8 @@ begin
       HandleEmulatorKeys;
     end;
 
-    GrayscaleEnabled := IfThen(Settings.Video.Grayscale, 1, 0);
+    Computer.Video.Grayscale := Settings.Video.Grayscale;
     ScanlinesEnabled := IfThen(Settings.Video.ScanLines, 1, 0);
-
-    SetShaderValue(GfxShader,
-      GetShaderLocation(GfxShader, 'enableGrayscale'),
-      @GrayscaleEnabled, SHADER_UNIFORM_INT);
 
     SetShaderValue(GfxShader,
       GetShaderLocation(GfxShader, 'enableScanlines'),
