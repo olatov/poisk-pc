@@ -199,7 +199,6 @@ begin
   { Video }
   VideoController := TVideoController.Create(
     Result, Settings.Machine.ClockSpeed div FPS);
-  VideoController.PoiskPalletteBug := Settings.Video.PalletteBug;
   Result.Video := VideoController;
 
   Result.Video.NmiTrigger := TNmiTrigger.Create(Result);
@@ -474,21 +473,13 @@ procedure TApplication.RunMachine;
         + BoolToStr(Settings.Machine.Turbo, 'on', 'off'));
     end;
 
-    if IsKeyPressed(KEY_B) then
-    begin
-      Settings.Video.PalletteBug := not Settings.Video.PalletteBug;
-      Computer.Video.PoiskPalletteBug := Settings.Video.PalletteBug;
-      PrintOsd('[Video] Pallette bug '
-        + BoolToStr(Settings.Video.PalletteBug, 'on', 'off'));
-    end;
-
     if IsKeyPressed(KEY_Y) then
     begin
       Settings.Video.TextureFilter := not Settings.Video.TextureFilter;
       SetTextureFilter(FTarget.Texture, specialize IfThen<TTextureFilter>(
         Settings.Video.TextureFilter, TEXTURE_FILTER_BILINEAR, TEXTURE_FILTER_POINT));
       PrintOsd('[Video] Texture filter '
-        + BoolToStr(Settings.Video.PalletteBug, 'on', 'off'));
+        + BoolToStr(Settings.Video.TextureFilter, 'on', 'off'));
     end;
 
     if IsKeyPressed(KEY_P) then Paused := not Paused;

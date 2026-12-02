@@ -44,7 +44,6 @@ type
     end;
 
     Video: record
-      PalletteBug: Boolean;
       TextureFilter: Boolean;
       ScanLines: Boolean;
       GrayScale: Boolean;
@@ -100,7 +99,6 @@ begin
     Config.WriteFloat('Window', 'AspectRatio', Window.AspectRatio);
     Config.WriteBool('Window', 'FullScreen', Window.FullScreen);
 
-    Config.WriteBool('Video', 'PalletteBug', Video.PalletteBug);
     Config.WriteBool('Video', 'TextureFilter', Video.TextureFilter);
     Config.WriteBool('Video', 'ScanLines', Video.ScanLines);
     Config.WriteBool('Video', 'GrayScale', Video.GrayScale);
@@ -155,7 +153,6 @@ begin
     Window.AspectRatio := Config.ReadFloat('Window', 'AspectRatio', 0);
     Window.FullScreen := Config.ReadBool('Window', 'FullScreen', False);
 
-    Video.PalletteBug := Config.ReadBool('Video', 'PalletteBug', True);
     Video.TextureFilter := Config.ReadBool('Video', 'TextureFilter', True);
     Video.ScanLines := Config.ReadBool('Video', 'ScanLines', True);
     Video.GrayScale := Config.ReadBool('Video', 'GrayScale', False);
@@ -199,7 +196,6 @@ initialization
   Settings.Machine.CpuSpeed := DefaultCpuSpeed;
   Settings.Machine.ContentionTStates := DefaultContentionTStates;
   Settings.Audio.Volume := 0.15;
-  Settings.Video.PalletteBug := True;
   Settings.Video.ScanLines := True;
   Settings.Video.TextureFilter := True;
   { Settings.Load; }

@@ -31,7 +31,6 @@ type
   TVideoCols = 0..639;
   TVideoRows = 0..199;
   TScanLine = array[0..High(TVideoCols)] of TColor;
-  TCGAPallette = array[0..3] of TColor;
   TCGARegisters = array[0..$11] of Byte;
 
 const
@@ -49,30 +48,16 @@ const
     CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
   );
 
-  CGAPallettes: array[0..4] of TCGAPallette = (
-    { Palette 0, low intensity [00] }
-    (CGABlack, CGAGreen, CGARed, CGABrown),
-
-    { Palette 0, high intensity [01] }
-    (CGADarkGray, CGABrightGreen, CGABrightRed, CGAYellow),
-
-    { Palette 1, low intensity [10] }
-    (CGABlack, CGACyan, CGAMagenta, CGAWhite),
-
-    { Palette 1, high intensity [11] }
-    (CGADarkGray, CGABrightCyan, CGABrightMagenta, CGAWhite),
-
-    { Hi res BW pallette }
-    (CGABlack, CGAWhite, CGABlack, CGABlack)
-  );
-
 type
   { TVideoController }
 
   TVideoController = class(TComponent, IMemoryBusDevice, IIOBusDevice)
   private
     type
-      TVideoMode = (vmText40, vmText80, vmGraphics320, vmGraphics640);
+      { The hardware has no text modes: BIOS text modes are 320/640 graphics
+        on display bank 1, with COLEN/D7EN (port 6Ah) handling the 80-column
+        colour flag. }
+      TVideoMode = (vmGraphics320, vmGraphics640);
     const
       BaseSegment = $B800;
     procedure ActivateTrap(const AOffset: Word; const AData: Byte = 0);
@@ -87,7 +72,7 @@ type
       3  NMI Disable
       4  Intensity
       5  Pal 0/1
-      6  Page
+      6  Display bank (0: B800, 1: BC00)
       7  Hires
     }
 
@@ -100,15 +85,18 @@ type
       HiRes: 0..%1;
     end;
 
+    { Port 6Ah output bits (PPI D31 port C upper half, rev. 1991 sheet).
+      Bits 0-3 are keyboard column inputs, handled by the keyboard. }
     FPort6ARegister: bitpacked record
-      Unused: 0..%111111;
-      VideoModeLoNibble: 0..%11;
+      Columns: 0..%1111;
+      VideoEnable: 0..%1;  { VEN, PC4 - not modelled }
+      Unused: 0..%1;
+      ColorEnable: 0..%1;  { COLEN, PC6 - bit 7 of each byte selects the alternate hi-res colour }
+      D7Enable: 0..%1;     { D7EN, PC7 - bit 7 of each byte is displayed as a pixel }
     end;
     FRegisters: TCGARegisters;
     FSelectedRegister: Byte;
     function GetActiveMode: TVideoMode;
-    function GetActivePallette: TCGAPallette;
-    function GetBitsPerPixel: Byte;
     function GetSegment: Word;
     procedure SetRegisters(AValue: TCGARegisters);
     procedure SetSelectedRegister(AValue: Byte);
@@ -118,20 +106,15 @@ type
     FNmiTrigger: INmiTrigger;
     FFrameTicks, FLineTicks: QWord;
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
-    FPoiskPalletteBug: Boolean;
     function GetBackgroundColor: TColor;
     function GetHorizRatrace: Boolean;
     function GetScanlines(ANumber: TVideoRows): TScanline;
     function GetVertRetrace: Boolean;
-    procedure SetPoiskPalletteBug(AValue: Boolean);
-    property ActivePallette: TCGAPallette read GetActivePallette;
     property ActiveMode: TVideoMode read GetActiveMode;
     property Segment: Word read GetSegment;
-    property BitsPerPixel: Byte read GetBitsPerPixel;
     property Registers: TCGARegisters read FRegisters write SetRegisters;
     property SelectedRegister: Byte read FSelectedRegister write SetSelectedRegister;
   public
-    property PoiskPalletteBug: Boolean read FPoiskPalletteBug write SetPoiskPalletteBug;
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
     property ScanLines[ANumber: TVideoRows]: TScanLine read GetScanLines;
     property BackgroundColor: TColor read GetBackgroundColor;
@@ -167,10 +150,7 @@ implementation
 
 function TVideoController.GetSegment: Word;
 begin
-  case ActiveMode of
-    vmText40, vmText80: Result := BaseSegment + (FPort68Register.DisplayBank shl 10);
-    vmGraphics320, vmGraphics640: Result := BaseSegment;
-  end;
+  Result := BaseSegment + (FPort68Register.DisplayBank shl 10);
 end;
 
 procedure TVideoController.SetRegisters(AValue: TCGARegisters);
@@ -184,45 +164,11 @@ begin
   FSelectedRegister := AValue;
 end;
 
-function TVideoController.GetBitsPerPixel: Byte;
-begin
-  case ActiveMode of
-    vmText40, vmGraphics320: Result := 2;
-    vmText80, vmGraphics640: Result := 1;
-  end;
-end;
-
-function TVideoController.GetActivePallette: TCGAPallette;
-var
-  Index: Byte;
-  Plt: Integer;
-begin
-  Plt := FPort68Register.Pallette;
-  // Plt := 1 - Plt;
-  {
-  Index := FPort68Register.Intensity or (Plt shl 1);
-  if PoiskPalletteBug then
-    {
-      Poisk (rev. 1991) had a hardware bug mixing the Pallette and Intensity bits up -
-      for that matter I don't remember seeing yellow on the green/red pallette, nor
-      low-intensity variant of cyan/magenta. This seemed to have affected
-      the FG colors only, then the BG could be any of the 16 colors as normal.
-      Poisk (rev. 1989) might've had more/other bugs.
-      This may be inaccurate though, correct as necessary.
-    }
-    Index := (Index and $FE) or Plt;
-  }
-
-  case BitsPerPixel of
-    2: Result := CGAPallettes[Index];
-  else
-    Result := CGAPallettes[4];
-  end;
-end;
-
 function TVideoController.GetColor(AColorIndex: Byte): TColor;
 const
   U50ROM: array[0..$FF] of Byte = (
+  {
+    Rev 1989 PROM
     $00, $01, $02, $03, $01, $01, $02, $03, $02, $01, $02, $03, $03, $01, $02, $03,
     $01, $04, $02, $03, $05, $01, $02, $03, $06, $01, $02, $03, $07, $01, $02, $03,
     $00, $00, $07, $02, $01, $01, $02, $03, $02, $02, $01, $01, $03, $03, $04, $01,
@@ -239,6 +185,23 @@ const
     $0C, $0D, $0E, $0F, $0D, $0D, $0E, $0F, $0E, $0D, $0E, $0F, $0F, $0D, $0E, $0F,
     $08, $08, $0B, $0B, $09, $09, $0B, $0A, $0A, $0A, $0D, $09, $0B, $0B, $0D, $0C,
     $0C, $0C, $0D, $0B, $0D, $0D, $0C, $0A, $0C, $0C, $0B, $09, $0F, $0F, $09, $09
+  }
+    $F, $E, $D, $C, $E, $E, $D, $C, $D, $E, $D, $C, $C, $E, $D, $C,
+    $B, $E, $D, $C, $A, $E, $D, $C, $9, $E, $D, $C, $8, $E, $D, $C,
+    $F, $F, $8, $9, $E, $E, $8, $9, $D, $D, $8, $9, $C, $C, $8, $9,
+    $B, $B, $8, $9, $A, $A, $8, $9, $9, $9, $8, $9, $8, $8, $8, $9,
+    $7, $6, $5, $4, $6, $6, $5, $4, $5, $6, $5, $4, $4, $6, $5, $4,
+    $3, $6, $5, $4, $2, $6, $5, $4, $1, $6, $5, $4, $0, $6, $5, $4,
+    $7, $7, $0, $1, $6, $6, $0, $1, $5, $5, $0, $1, $4, $4, $0, $1,
+    $3, $3, $0, $1, $2, $2, $0, $1, $1, $1, $0, $1, $0, $0, $0, $1,
+    $F, $A, $9, $8, $E, $A, $9, $8, $D, $A, $9, $8, $C, $A, $9, $8,
+    $B, $A, $9, $8, $A, $A, $9, $8, $9, $A, $9, $8, $8, $A, $9, $8,
+    $F, $F, $8, $9, $E, $E, $8, $9, $D, $D, $8, $9, $C, $C, $8, $9,
+    $B, $B, $8, $9, $A, $A, $8, $9, $9, $9, $8, $9, $8, $8, $8, $9,
+    $7, $2, $1, $0, $6, $2, $1, $0, $5, $2, $1, $0, $4, $2, $1, $0,
+    $3, $2, $1, $0, $2, $2, $1, $0, $1, $2, $1, $0, $0, $2, $1, $0,
+    $7, $7, $0, $1, $6, $6, $0, $1, $5, $5, $0, $1, $4, $4, $0, $1,
+    $3, $3, $0, $1, $2, $2, $0, $1, $1, $1, $0, $1, $0, $0, $0, $1
   );
 var
   ByteIndex: Byte = 0;
@@ -255,7 +218,8 @@ begin
   ByteIndex.Bits[6] := P68.Bits[4];
   ByteIndex.Bits[7] := P68.Bits[5];
 
-  Result := RGBIColors[U50ROM[ByteIndex]];
+  { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
+  Result := RGBIColors[(not U50ROM[ByteIndex]) and $0F];
 end;
 
 procedure TVideoController.ActivateTrap(
@@ -269,77 +233,50 @@ begin
 end;
 
 function TVideoController.GetActiveMode: TVideoMode;
-var
-  Index: bitpacked record
-    TextMode: 0..%1;
-    HiRes: 0..%1;
-    Unused: 0..%111111;
-  end;
 begin
-  Index.TextMode := FPort68Register.DisplayBank;
-  Index.HiRes := FPort68Register.HiRes;
-  Index.Unused := 0;
-
-  case Byte(Index) of
-    %01: Result := vmText40;
-    %11: Result := vmText80;
-    %00: Result := vmGraphics320;
-    %10: Result := vmGraphics640;
+  if FPort68Register.HiRes <> 0 then
+    Result := vmGraphics640
   else
-    Result := vmText40;
-  end;
+    Result := vmGraphics320;
 end;
 
 function TVideoController.GetScanlines(ANumber: TVideoRows): TScanline;
 var
-  I, J, K: Integer;
+  I, J: Integer;
   Addr: Word;
-  Data: Byte;
-  TextColor: TColor;
-  Pallette: TCGAPallette;
-  ColorIndex, ColorMask: Byte;
+  Data, Attr: Byte;
 begin
   Addr := ((ANumber shr 1) * 80);
   if (Odd(ANumber)) then Inc(Addr, $2000);
 
   Addr := (Addr + ((FRegisters[$0C] shl 8) or FRegisters[$0D]) shl 1) and $3FFF;
 
-  Pallette := ActivePallette;
-  Pallette[0] := BackgroundColor;
-
-  ColorMask := (1 shl BitsPerPixel) - 1;
-
   I := Low(Result);
   while I <= High(Result) do
   begin
     Data := ReadMemoryByte((Segment shl 4) + Addr);
 
+    { D73 holds bit 7 of the byte for all its pixels; D1C gates it with COLEN }
+    Attr := (Data shr 7) and FPort6ARegister.ColorEnable;
+
+    { D1A/D1B: bit 7 reaches the pixel shifter only when D7EN is set }
+    if FPort6ARegister.D7Enable = 0 then
+      Data := Data and $7F;
+
     case ActiveMode of
-      vmText80:
+      vmGraphics640:
+        { Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
+        for J := 7 downto 0 do
         begin
-          { Todo - take from proper pallette? }
-          TextColor := specialize IfThen<TColor>(
-            (Data and $80) <> 0,
-              CGABrightCyan,
-              CGAWhite);
-
-          Result[I] := BackgroundColor;
+          Result[I] := GetColor(((Data shr J) and 1) or (Attr shl 1));
           Inc(I);
-
-          for J := 6 downto 0 do
-            Result[I - J + 6] := specialize IfThen<TColor>(
-              (Data and (1 shl J)) <> 0,
-                TextColor,
-                BackgroundColor);
-          Inc(I, 7);
         end;
     else
-      for J := ((8 div BitsPerPixel) - 1) downto 0 do
+      for J := 3 downto 0 do
       begin
-        ColorIndex := (Data shr (J * BitsPerPixel) and ColorMask);
-        for K := 0 to BitsPerPixel - 1 do
-          Result[I + K] := GetColor(ColorIndex); // Pallette[ColorIndex];
-        Inc(I, BitsPerPixel);
+        Result[I] := GetColor((Data shr (J * 2)) and %11);
+        Result[I + 1] := Result[I];
+        Inc(I, 2);
       end;
     end;
 
@@ -352,18 +289,16 @@ begin
   Result := FFrameTicks < FVertRetraceDuration;
 end;
 
-procedure TVideoController.SetPoiskPalletteBug(AValue: Boolean);
-begin
-  if FPoiskPalletteBug = AValue then Exit;
-  FPoiskPalletteBug := AValue;
-end;
-
 constructor TVideoController.Create(AOwner: TComponent; AFrameDuration: QWord);
 begin
   inherited Create(AOwner);
   FLineDuration := AFrameDuration div 352;
   FVertRetraceDuration := FLineDuration * 16;
   FHorizRetraceDuration := (FLineDuration div 5);
+
+  { Until the BIOS programs the PPI, port C is an input and the TTL inputs
+    of D1 float high, i.e. COLEN = D7EN = 1 }
+  Byte(FPort6ARegister) := $C0;
 end;
 
 procedure TVideoController.Tick;
@@ -380,13 +315,9 @@ begin
 end;
 
 function TVideoController.GetBackgroundColor: TColor;
-var
-  PortByte: PByte;
-  ColorIndex: Byte;
 begin
-  PortByte := @FPort68Register;
-  ColorIndex := (PortByte^ and %111) or (FPort68Register.Intensity shl 3);
-  Result := CGAColors[ColorIndex];
+  { Pixel value 0 always maps to the background in the palette PROM }
+  Result := GetColor(0);
 end;
 
 function TVideoController.GetHorizRatrace: Boolean;
