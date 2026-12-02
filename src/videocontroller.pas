@@ -42,6 +42,13 @@ const
     CGABrightRed, CGABrightMagenta, CGAYellow, CGAWhite
   );
 
+  RGBIColors: array[0..15] of TColor = (
+    CGABlack, CGARed, CGAGreen, CGABrown,
+    CGABlue, CGAMagenta, CGACyan, CGALightGray,
+    CGADarkGray, CGABrightRed, CGABrightGreen, CGAYellow,
+    CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
+  );
+
   CGAPallettes: array[0..4] of TCGAPallette = (
     { Palette 0, low intensity [00] }
     (CGABlack, CGAGreen, CGARed, CGABrown),
@@ -69,6 +76,7 @@ type
     const
       BaseSegment = $B800;
     procedure ActivateTrap(const AOffset: Word; const AData: Byte = 0);
+    function GetColor(AColorIndex: Byte): TColor;
   private
     FLatch: array[$28..$2A] of Byte;
 
@@ -191,6 +199,7 @@ var
 begin
   Plt := FPort68Register.Pallette;
   // Plt := 1 - Plt;
+  {
   Index := FPort68Register.Intensity or (Plt shl 1);
   if PoiskPalletteBug then
     {
@@ -202,12 +211,51 @@ begin
       This may be inaccurate though, correct as necessary.
     }
     Index := (Index and $FE) or Plt;
+  }
 
   case BitsPerPixel of
     2: Result := CGAPallettes[Index];
   else
     Result := CGAPallettes[4];
   end;
+end;
+
+function TVideoController.GetColor(AColorIndex: Byte): TColor;
+const
+  U50ROM: array[0..$FF] of Byte = (
+    $00, $01, $02, $03, $01, $01, $02, $03, $02, $01, $02, $03, $03, $01, $02, $03,
+    $01, $04, $02, $03, $05, $01, $02, $03, $06, $01, $02, $03, $07, $01, $02, $03,
+    $00, $00, $07, $02, $01, $01, $02, $03, $02, $02, $01, $01, $03, $03, $04, $01,
+    $04, $04, $01, $02, $05, $05, $06, $03, $04, $04, $07, $01, $07, $07, $00, $01,
+    $00, $05, $06, $07, $01, $05, $06, $07, $02, $05, $06, $07, $03, $05, $06, $07,
+    $04, $05, $06, $07, $05, $05, $06, $06, $06, $05, $06, $07, $07, $05, $06, $07,
+    $00, $00, $03, $03, $01, $01, $03, $02, $02, $02, $05, $01, $03, $03, $05, $04,
+    $04, $04, $05, $03, $05, $05, $04, $02, $04, $04, $03, $01, $07, $07, $01, $04,
+    $08, $09, $0A, $0B, $09, $09, $0A, $0B, $0A, $09, $0A, $0B, $0B, $09, $0A, $0B,
+    $0C, $09, $0A, $0B, $0D, $09, $0A, $0B, $0E, $09, $0A, $0B, $0F, $09, $0A, $0B,
+    $08, $08, $0F, $0A, $09, $09, $0A, $0B, $0A, $0A, $09, $09, $0B, $0B, $0C, $09,
+    $0C, $0C, $09, $0A, $0D, $0D, $0E, $0B, $0C, $0C, $0F, $09, $0F, $0F, $08, $09,
+    $08, $0D, $0E, $0F, $09, $0D, $0E, $0F, $0A, $0D, $0E, $0F, $0B, $0D, $0E, $0F,
+    $0C, $0D, $0E, $0F, $0D, $0D, $0E, $0F, $0E, $0D, $0E, $0F, $0F, $0D, $0E, $0F,
+    $08, $08, $0B, $0B, $09, $09, $0B, $0A, $0A, $0A, $0D, $09, $0B, $0B, $0D, $0C,
+    $0C, $0C, $0D, $0B, $0D, $0D, $0C, $0A, $0C, $0C, $0B, $09, $0F, $0F, $09, $09
+  );
+var
+  ByteIndex: Byte = 0;
+  P68: Byte;
+begin
+  ByteIndex.Bits[0] := AColorIndex.Bits[1];
+  ByteIndex.Bits[1] := AColorIndex.Bits[0];
+
+  P68 := Byte(FPort68Register);
+  ByteIndex.Bits[2] := P68.Bits[2];
+  ByteIndex.Bits[3] := P68.Bits[1];
+  ByteIndex.Bits[4] := P68.Bits[0];
+  ByteIndex.Bits[5] := P68.Bits[7];
+  ByteIndex.Bits[6] := P68.Bits[4];
+  ByteIndex.Bits[7] := P68.Bits[5];
+
+  Result := RGBIColors[U50ROM[ByteIndex]];
 end;
 
 procedure TVideoController.ActivateTrap(
@@ -290,7 +338,7 @@ begin
       begin
         ColorIndex := (Data shr (J * BitsPerPixel) and ColorMask);
         for K := 0 to BitsPerPixel - 1 do
-          Result[I + K] := Pallette[ColorIndex];
+          Result[I + K] := GetColor(ColorIndex); // Pallette[ColorIndex];
         Inc(I, BitsPerPixel);
       end;
     end;
