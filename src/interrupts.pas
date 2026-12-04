@@ -18,20 +18,17 @@ type
       DataPort = $21;
       InputCount = 8;
     type
-      TCommand = (
-        cmdNone = 0,
-        cmdReadIsr = $0A,
-        cmdReadIrr = $0B,
-        cmdInitialize = $11,
-        cmdEndOfInterrupt = $20
-      );
+      { Which initialization command word the data port expects next }
+      TInitStep = (isNone, isIcw2, isIcw3, isIcw4);
   private
     FIOBus: IIOBus;
     FIrr, FIsr, FImr: Byte;
-    FCurrentCommand: TCommand;
-    FInitilizationWordIndex: Integer;
-    procedure SetCurrentCommand(AValue: TCommand);
-    property CurrentCommand: TCommand read FCurrentCommand write SetCurrentCommand;
+    FInitStep: TInitStep;
+    FSingleMode: Boolean;     { ICW1 SNGL: no ICW3 in the sequence }
+    FIcw4Needed: Boolean;     { ICW1 IC4: ICW4 follows }
+    FReadIsr: Boolean;        { OCW3 RR/RIS: command port reads ISR, else IRR }
+    procedure WriteCommandPort(AData: Byte);
+    procedure WriteDataPort(AData: Byte);
     procedure SetIrr(AValue: Byte);
     procedure SetIsr(AValue: Byte);
     procedure SetImr(AValue: Byte);
@@ -123,12 +120,6 @@ begin
     end;
   end;
 
-procedure TPic8259.SetCurrentCommand(AValue: TCommand);
-begin
-  if FCurrentCommand = AValue then Exit;
-  FCurrentCommand := AValue;
-end;
-
 procedure TPic8259.SetIrr(AValue: Byte);
 begin
   if FIrr = AValue then Exit;
@@ -197,92 +188,81 @@ end;
 function TPic8259.OnIORead(
   ADevice: IIOBusDevice; AAddress: Word; out AData: Byte): Boolean;
 begin
-  Result := False;
+  Result := True;
   case AAddress of
+    { OCW3 selects which of IRR/ISR the command port returns }
+    CommandPort:
+      if FReadIsr then AData := Isr else AData := Irr;
+
+    { The data port always returns IMR }
     DataPort:
-      case CurrentCommand of
-        cmdNone:
-          begin
-            AData := Imr;
-            Result := True
-          end;
-
-        cmdReadIrr:
-          begin
-            AData := Irr;
-            CurrentCommand := cmdNone;
-            Result := True;
-          end;
-
-        cmdReadIsr:
-          begin
-            AData := Isr;
-            CurrentCommand := cmdNone;
-            Result := True;
-          end;
-      else
-        Writeln('PIC: Don''t know how to read with command ', Ord(CurrentCommand));
-      end;
+      AData := Imr;
+  else
+    Result := False;
   end;
 end;
 
 procedure TPic8259.OnIOWrite(Sender: IIOBusDevice; AAddress: Word; AData: Byte);
 begin
   case AAddress of
-    CommandPort:
+    CommandPort: WriteCommandPort(AData);
+    DataPort: WriteDataPort(AData);
+  end;
+end;
+
+procedure TPic8259.WriteCommandPort(AData: Byte);
+begin
+  if AData.Bits[4] then
+  begin
+    { ICW1: starts initialization. Clears IMR and selects IRR for reading. }
+    FSingleMode := AData.Bits[1];
+    FIcw4Needed := AData.Bits[0];
+    Imr := 0;
+    FReadIsr := False;
+    FInitStep := isIcw2;
+  end
+  else if AData.Bits[3] then
+  begin
+    { OCW3: RR (bit 1) = 1 changes the read selection, RIS (bit 0) picks it }
+    if AData.Bits[1] then FReadIsr := AData.Bits[0];
+  end
+  else
+    { OCW2: only the EOI forms are supported }
+    case AData and $E0 of
+      $20: EndOfInterrupt;                 { Non-specific EOI }
+      $60: EndOfInterrupt(AData and $07);  { Specific EOI }
+    end;
+end;
+
+procedure TPic8259.WriteDataPort(AData: Byte);
+begin
+  case FInitStep of
+    isNone:
+      { OCW1: interrupt mask }
+      Imr := AData;
+
+    isIcw2:
       begin
-        CurrentCommand := TCommand(AData);
-
-        case CurrentCommand of
-          cmdEndOfInterrupt:
-            begin
-              EndOfInterrupt;
-              CurrentCommand := cmdNone;
-            end;
-
-          cmdInitialize:
-            FInitilizationWordIndex := 0;
+        { Vector base; the low 3 bits are ignored in 8086 mode }
+        VectorBase := AData and $F8;
+        if not FSingleMode then
+          FInitStep := isIcw3
+        else if FIcw4Needed then
+          FInitStep := isIcw4
         else
-          case AData of
-            $60..$67: EndOfInterrupt(AData - $60);
-          else
-          end;
-        end;
+          FInitStep := isNone;
       end;
 
-    DataPort:
-      case CurrentCommand of
-        cmdNone:
-          Imr := AData;
+    isIcw3:
+      { Master/slave wiring - irrelevant with a single controller }
+      if FIcw4Needed then
+        FInitStep := isIcw4
+      else
+        FInitStep := isNone;
 
-        cmdInitialize:
-          case FInitilizationWordIndex of
-            0:
-              begin
-                { Its vector offset. (ICW2) }
-                VectorBase := AData;
-                Inc(FInitilizationWordIndex);
-              end;
-
-            1:
-              begin
-                { Tell it how it is wired to master/slaves. (ICW3) }
-                Inc(FInitilizationWordIndex);
-              end;
-
-            2:
-              begin
-                { Gives additional information about the environment. (ICW4) }
-                CurrentCommand := cmdNone;
-              end;
-          end;
-        else
-          {
-            There's more about initialization yet it's irrelevent for now.
-            Maybe add later.
-          }
-          Writeln('PIC: Don''t know how to write with command ', Ord(CurrentCommand));
-        end;
+    isIcw4:
+      { 8086 mode, auto-EOI, buffering - irrelevant for now }
+      FInitStep := isNone;
   end;
 end;
 
