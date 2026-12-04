@@ -92,6 +92,8 @@ type
   public
     FAudioBuffer: TRingBuffer;
     FTarget: TRenderTexture;
+    FFrame: array[TVideoRows, TVideoCols] of TColor;
+    FFrameTexture: TTexture2D;
     FLogWriter: TStreamWriter;
     FDumpStream: TStream;
     FDebug: Boolean;
@@ -268,7 +270,7 @@ begin
     //ShowCursor;
   end;
 
-  ToggleBorderlessWindowed;
+  Raylib.ToggleFullscreen;
 end;
 
 procedure TApplication.PrintOsd(AText: String; AColor: TColorB);
@@ -329,6 +331,7 @@ var
   ErrorMsg, Value: String;
   ValueItems: array of String;
   Configuration: TConfiguration;
+  Image: TImage;
 begin
   inherited Initialize;
 
@@ -371,6 +374,12 @@ begin
   SetExitKey(KEY_NULL);
 
   FTarget := LoadRenderTexture(640, 400);
+
+  { The emulated frame, streamed to the GPU once per frame (RGBA8) }
+  Image := GenImageColor(Length(FFrame[0]), Length(FFrame), BLACK);
+  FFrameTexture := LoadTextureFromImage(Image);
+  UnloadImage(Image);
+  SetTextureFilter(FFrameTexture, TEXTURE_FILTER_POINT);
 
   SetTextureWrap(FTarget.Texture, TEXTURE_WRAP_CLAMP);
 
@@ -614,7 +623,7 @@ begin
   if Settings.Window.FullScreen then
   begin
     Sleep(200);
-    ToggleBorderlessWindowed;
+    Raylib.ToggleFullscreen;
   end;
 
   CyclesPerSpeakerSample := (CyclesPerFrame div SpeakerSamplesPerFrame);
@@ -780,6 +789,7 @@ begin
 
   UnloadShader(GfxShader);
   UnloadRenderTexture(FTarget);
+  UnloadTexture(FFrameTexture);
   UnloadFont(Font);
 
   CloseWindow;
@@ -944,32 +954,23 @@ end;
 
 procedure TApplication.RenderDisplay(AVideo: TVideoController);
 var
-  Pixel: TColorB;
   Row, Col: Integer;
   Line: TScanLine;
-  Background, RowBackground: TColor;
 begin
-  Background := AVideo.BackgroundColor;
-  ClearBackground(TColorB(Background or $FF000000));
-
-  { Todo: Too slow, redo }
-
   for Row := 0 to High(TVideoRows) do
   begin
-    { The background can change in the middle of a frame }
-    RowBackground := AVideo.LineBackgroundColor[Row];
-    if RowBackground <> Background then
-      DrawRectangle(0, Row * 2, 640, 2, TColorB(RowBackground or $FF000000));
-
     Line := AVideo.ScanLines[Row];
     for Col := 0 to High(Line) do
-    begin
-      if Line[Col] = RowBackground then Continue;
-
-      Pixel := TColorB(Line[Col] or $FF000000);
-      DrawLine(Col, Row * 2, Col, (Row * 2) + 2, Pixel);
-    end;
+      FFrame[Row, Col] := Line[Col] or $FF000000;
   end;
+
+  UpdateTexture(FFrameTexture, @FFrame);
+
+  { Point-sampled 2x vertical stretch: each emulated line covers two rows }
+  DrawTexturePro(FFrameTexture,
+    RectangleCreate(0, 0, FFrameTexture.Width, FFrameTexture.Height),
+    RectangleCreate(0, 0, FTarget.Texture.Width, FTarget.Texture.Height),
+    Vector2Zero, 0, WHITE);
 end;
 
 procedure TApplication.RenderOsd;
