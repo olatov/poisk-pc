@@ -62,15 +62,20 @@ type
 
   TVideoController = class(TComponent, IMemoryBusDevice, IIOBusDevice)
   private
-    type
-      { The hardware has no text modes: BIOS text modes are 320/640 graphics
-        on display bank 1, with COLEN/D7EN (port 6Ah) handling the 80-column
-        colour flag. }
-      TVideoMode = (vmGraphics320, vmGraphics640);
+    { The hardware has no text modes: BIOS text modes are 320/640 graphics
+      on display bank 1, with COLEN/D7EN (port 6Ah) handling the 80-column
+      colour flag. Port 68h bit 7 selects 640, bit 6 the bank. }
     const
       BaseSegment = $B800;
+      FrameLines = 352;
+      { Frame line of the first visible row, after the vertical retrace at
+        lines 0-15. The real vertical layout is unknown (no dump of the
+        vertical PROM). 85 puts the half-frame timer split of jaba.com
+        (Frogger, synced to the start of vertical retrace) on the grass
+        between the river and the road, as on a CGA. }
+      FirstVisibleLine = 85;
     procedure ActivateTrap(const AOffset: Word; const AData: Byte = 0);
-    function GetColor(AColorIndex: Byte): TColor;
+    function GetColor(AColorIndex: Byte; P68: Byte): TColor;
   private
     FLatch: array[$28..$2A] of Byte;
 
@@ -103,10 +108,12 @@ type
       ColorEnable: 0..%1;  { COLEN, PC6 - bit 7 of each byte selects the alternate hi-res colour }
       D7Enable: 0..%1;     { D7EN, PC7 - bit 7 of each byte is displayed as a pixel }
     end;
+    { Port 68h as it was when the beam started each visible row, so that
+      palette and background changes in the middle of a frame show up }
+    FLinePort68: array[TVideoRows] of Byte;
     FRegisters: TCGARegisters;
     FSelectedRegister: Byte;
-    function GetActiveMode: TVideoMode;
-    function GetSegment: Word;
+    function GetLineBackgroundColor(ANumber: TVideoRows): TColor;
     procedure SetRegisters(AValue: TCGARegisters);
     procedure SetSelectedRegister(AValue: Byte);
   private
@@ -120,8 +127,6 @@ type
     function GetHorizRatrace: Boolean;
     function GetScanlines(ANumber: TVideoRows): TScanline;
     function GetVertRetrace: Boolean;
-    property ActiveMode: TVideoMode read GetActiveMode;
-    property Segment: Word read GetSegment;
     property Registers: TCGARegisters read FRegisters write SetRegisters;
     property SelectedRegister: Byte read FSelectedRegister write SetSelectedRegister;
   public
@@ -130,6 +135,7 @@ type
     property Grayscale: Boolean read FGrayscale write FGrayscale;
     property ScanLines[ANumber: TVideoRows]: TScanLine read GetScanLines;
     property BackgroundColor: TColor read GetBackgroundColor;
+    property LineBackgroundColor[ANumber: TVideoRows]: TColor read GetLineBackgroundColor;
 
     constructor Create(AOwner: TComponent; AFrameDuration: QWord); reintroduce;
     procedure Tick;
@@ -160,11 +166,6 @@ implementation
 
 { TVideoController }
 
-function TVideoController.GetSegment: Word;
-begin
-  Result := BaseSegment + (FPort68Register.DisplayBank shl 10);
-end;
-
 procedure TVideoController.SetRegisters(AValue: TCGARegisters);
 begin
   FRegisters := AValue;
@@ -176,7 +177,7 @@ begin
   FSelectedRegister := AValue;
 end;
 
-function TVideoController.GetColor(AColorIndex: Byte): TColor;
+function TVideoController.GetColor(AColorIndex: Byte; P68: Byte): TColor;
 const
   U50ROM: array[0..$FF] of Byte = (
   {
@@ -218,12 +219,10 @@ const
 var
   ByteIndex: Byte = 0;
   Index: Byte;
-  P68: Byte;
 begin
   ByteIndex.Bits[0] := AColorIndex.Bits[1];
   ByteIndex.Bits[1] := AColorIndex.Bits[0];
 
-  P68 := Byte(FPort68Register);
   ByteIndex.Bits[2] := P68.Bits[2];
   ByteIndex.Bits[3] := P68.Bits[1];
   ByteIndex.Bits[4] := P68.Bits[0];
@@ -249,20 +248,15 @@ begin
     NmiTrigger.RaiseNmi;
 end;
 
-function TVideoController.GetActiveMode: TVideoMode;
-begin
-  if FPort68Register.HiRes <> 0 then
-    Result := vmGraphics640
-  else
-    Result := vmGraphics320;
-end;
-
 function TVideoController.GetScanlines(ANumber: TVideoRows): TScanline;
 var
   I, J: Integer;
-  Addr: Word;
-  Data, Attr: Byte;
+  Addr, LineSegment: Word;
+  Data, Attr, P68: Byte;
 begin
+  P68 := FLinePort68[ANumber];
+  LineSegment := BaseSegment + (((P68 shr 6) and 1) shl 10);
+
   Addr := ((ANumber shr 1) * 80);
   if (Odd(ANumber)) then Inc(Addr, $2000);
 
@@ -271,7 +265,7 @@ begin
   I := Low(Result);
   while I <= High(Result) do
   begin
-    Data := ReadMemoryByte((Segment shl 4) + Addr);
+    Data := ReadMemoryByte((LineSegment shl 4) + Addr);
 
     { D73 holds bit 7 of the byte for all its pixels; D1C gates it with COLEN }
     Attr := (Data shr 7) and FPort6ARegister.ColorEnable;
@@ -280,22 +274,20 @@ begin
     if FPort6ARegister.D7Enable = 0 then
       Data := Data and $7F;
 
-    case ActiveMode of
-      vmGraphics640:
-        { Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
-        for J := 7 downto 0 do
-        begin
-          Result[I] := GetColor(((Data shr J) and 1) or (Attr shl 1));
-          Inc(I);
-        end;
+    if P68 and $80 <> 0 then
+      { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
+      for J := 7 downto 0 do
+      begin
+        Result[I] := GetColor(((Data shr J) and 1) or (Attr shl 1), P68);
+        Inc(I);
+      end
     else
       for J := 3 downto 0 do
       begin
-        Result[I] := GetColor((Data shr (J * 2)) and %11);
+        Result[I] := GetColor((Data shr (J * 2)) and %11, P68);
         Result[I + 1] := Result[I];
         Inc(I, 2);
       end;
-    end;
 
     Inc(Addr);
   end;
@@ -309,7 +301,7 @@ end;
 constructor TVideoController.Create(AOwner: TComponent; AFrameDuration: QWord);
 begin
   inherited Create(AOwner);
-  FLineDuration := AFrameDuration div 352;
+  FLineDuration := AFrameDuration div FrameLines;
   FVertRetraceDuration := FLineDuration * 16;
   FHorizRetraceDuration := (FLineDuration div 5);
 
@@ -319,10 +311,20 @@ begin
 end;
 
 procedure TVideoController.Tick;
+var
+  Row: Int64;
 begin
   Inc(FFrameTicks);
   Inc(FLineTicks);
-  if FLineTicks >= FLineDuration then FLineTicks := 0;
+  if FLineTicks >= FLineDuration then
+  begin
+    FLineTicks := 0;
+
+    { The beam starts a new line: latch the palette for it }
+    Row := Int64(FFrameTicks div FLineDuration) - FirstVisibleLine;
+    if InRange(Row, Low(TVideoRows), High(TVideoRows)) then
+      FLinePort68[Row] := Byte(FPort68Register);
+  end;
 end;
 
 procedure TVideoController.BeginFrame;
@@ -334,7 +336,12 @@ end;
 function TVideoController.GetBackgroundColor: TColor;
 begin
   { Pixel value 0 always maps to the background in the palette PROM }
-  Result := GetColor(0);
+  Result := GetColor(0, Byte(FPort68Register));
+end;
+
+function TVideoController.GetLineBackgroundColor(ANumber: TVideoRows): TColor;
+begin
+  Result := GetColor(0, FLinePort68[ANumber]);
 end;
 
 function TVideoController.GetHorizRatrace: Boolean;

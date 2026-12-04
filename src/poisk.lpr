@@ -947,17 +947,24 @@ var
   Pixel: TColorB;
   Row, Col: Integer;
   Line: TScanLine;
+  Background, RowBackground: TColor;
 begin
-  ClearBackground(TColorB(AVideo.BackgroundColor or $FF000000));
+  Background := AVideo.BackgroundColor;
+  ClearBackground(TColorB(Background or $FF000000));
 
   { Todo: Too slow, redo }
 
   for Row := 0 to High(TVideoRows) do
   begin
+    { The background can change in the middle of a frame }
+    RowBackground := AVideo.LineBackgroundColor[Row];
+    if RowBackground <> Background then
+      DrawRectangle(0, Row * 2, 640, 2, TColorB(RowBackground or $FF000000));
+
     Line := AVideo.ScanLines[Row];
     for Col := 0 to High(Line) do
     begin
-      if Line[Col] = AVideo.BackgroundColor then Continue;
+      if Line[Col] = RowBackground then Continue;
 
       Pixel := TColorB(Line[Col] or $FF000000);
       DrawLine(Col, Row * 2, Col, (Row * 2) + 2, Pixel);
