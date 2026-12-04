@@ -938,7 +938,7 @@ begin
         if Verbose then
           Write(
             Format(
-              'Drive %d: WRITE %d sector(s) to ' +
+              'Drive 0x%x: WRITE %d sector(s) to ' +
               'CHS %d:%d:%d, load from %.4x:%.4x',
             [
               DriveNumber, SectorCount, Cylinder, Head, Sector,
