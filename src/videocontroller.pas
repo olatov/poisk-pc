@@ -9,22 +9,23 @@ uses
   Cpu8088;
 
 const
-  CGABlack = $000000;
-  CGABlue = $AA0000;
-  CGAGreen = $00AA00;
-  CGACyan = $AAAA00;
-  CGARed = $0000AA;
-  CGAMagenta = $AA00AA;
-  CGABrown = $00AAAA; { Poisk has no "Brown correction" on the RGB output, assume Yellow }
-  CGALightGray = $AAAAAA;
-  CGADarkGray = $555555;
-  CGABrightBlue = $5555FF;
-  CGABrightGreen = $55FF55;
-  CGABrightCyan = $FFFF55;
-  CGABrightRed = $5555FF;
-  CGABrightMagenta = $FF55FF;
-  CGABrightYellow = $55FFFF;
-  CGAWhite = $FFFFFF;
+  { Colours are $AABBGGRR: R, G, B, A bytes in memory, as raylib's RGBA8 }
+  CGABlack = $FF000000;
+  CGABlue = $FFAA0000;
+  CGAGreen = $FF00AA00;
+  CGACyan = $FFAAAA00;
+  CGARed = $FF0000AA;
+  CGAMagenta = $FFAA00AA;
+  CGABrown = $FF00AAAA; { Poisk has no "Brown correction" on the RGB output, assume Yellow }
+  CGALightGray = $FFAAAAAA;
+  CGADarkGray = $FF555555;
+  CGABrightBlue = $FFFF5555;
+  CGABrightGreen = $FF55FF55;
+  CGABrightCyan = $FFFFFF55;
+  CGABrightRed = $FF5555FF;
+  CGABrightMagenta = $FFFF55FF;
+  CGABrightYellow = $FF55FFFF;
+  CGAWhite = $FFFFFFFF;
 
 type
   TColor = UInt32;
@@ -53,8 +54,8 @@ const
     pull-ups), red about half; intensity only brightens colours that are on, so
     dark gray is black. See docs/mainboard.md. }
   RGBIGrayLevels: array[0..15] of TColor = (
-    $000000, $2E2E2E, $545454, $787878, $545454, $787878, $999999, $B8B8B8,
-    $000000, $545454, $757575, $B3B3B3, $757575, $B3B3B3, $CCCCCC, $FFFFFF
+    $FF000000, $FF2E2E2E, $FF545454, $FF787878, $FF545454, $FF787878, $FF999999, $FFB8B8B8,
+    $FF000000, $FF545454, $FF757575, $FFB3B3B3, $FF757575, $FFB3B3B3, $FFCCCCCC, $FFFFFFFF
   );
 
 type
@@ -125,7 +126,6 @@ type
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
     function GetBackgroundColor: TColor;
     function GetHorizRatrace: Boolean;
-    function GetScanlines(ANumber: TVideoRows): TScanline;
     function GetVertRetrace: Boolean;
     property Registers: TCGARegisters read FRegisters write SetRegisters;
     property SelectedRegister: Byte read FSelectedRegister write SetSelectedRegister;
@@ -133,7 +133,7 @@ type
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
     { Show the composite VIDEO output levels instead of RGBI colours }
     property Grayscale: Boolean read FGrayscale write FGrayscale;
-    property ScanLines[ANumber: TVideoRows]: TScanLine read GetScanLines;
+    procedure RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
     property BackgroundColor: TColor read GetBackgroundColor;
     property LineBackgroundColor[ANumber: TVideoRows]: TColor read GetLineBackgroundColor;
 
@@ -248,7 +248,7 @@ begin
     NmiTrigger.RaiseNmi;
 end;
 
-function TVideoController.GetScanlines(ANumber: TVideoRows): TScanline;
+procedure TVideoController.RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
 var
   I, J: Integer;
   Addr, LineSegment: Word;
@@ -262,8 +262,8 @@ begin
 
   Addr := (Addr + ((FRegisters[$0C] shl 8) or FRegisters[$0D]) shl 1) and $3FFF;
 
-  I := Low(Result);
-  while I <= High(Result) do
+  I := Low(ALine);
+  while I <= High(ALine) do
   begin
     Data := ReadMemoryByte((LineSegment shl 4) + Addr);
 
@@ -278,14 +278,14 @@ begin
       { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
       for J := 7 downto 0 do
       begin
-        Result[I] := GetColor(((Data shr J) and 1) or (Attr shl 1), P68);
+        ALine[I] := GetColor(((Data shr J) and 1) or (Attr shl 1), P68);
         Inc(I);
       end
     else
       for J := 3 downto 0 do
       begin
-        Result[I] := GetColor((Data shr (J * 2)) and %11, P68);
-        Result[I + 1] := Result[I];
+        ALine[I] := GetColor((Data shr (J * 2)) and %11, P68);
+        ALine[I + 1] := ALine[I];
         Inc(I, 2);
       end;
 

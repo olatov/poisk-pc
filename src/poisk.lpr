@@ -92,7 +92,7 @@ type
   public
     FAudioBuffer: TRingBuffer;
     FTarget: TRenderTexture;
-    FFrame: array[TVideoRows, TVideoCols] of TColor;
+    FFrame: array[TVideoRows] of TScanLine;
     FFrameTexture: TTexture2D;
     FLogWriter: TStreamWriter;
     FDumpStream: TStream;
@@ -954,15 +954,10 @@ end;
 
 procedure TApplication.RenderDisplay(AVideo: TVideoController);
 var
-  Row, Col: Integer;
-  Line: TScanLine;
+  Row: TVideoRows;
 begin
-  for Row := 0 to High(TVideoRows) do
-  begin
-    Line := AVideo.ScanLines[Row];
-    for Col := 0 to High(Line) do
-      FFrame[Row, Col] := Line[Col] or $FF000000;
-  end;
+  for Row := Low(TVideoRows) to High(TVideoRows) do
+    AVideo.RenderLine(Row, FFrame[Row]);
 
   UpdateTexture(FFrameTexture, @FFrame);
 
