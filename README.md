@@ -16,7 +16,7 @@ An emulator for the [Poisk](https://en.wikipedia.org/wiki/Poisk_%28computer%29) 
   - XT-IDE hard disk controller
   - Cassette tape interface
   - PC Speaker audio
-- **Display effects** — Scanlines, grayscale mode, 4:3 aspect ratio correction
+- **Display effects** — Scanlines, RGBI/RGB/CGA/composite display types, 4:3 aspect ratio correction
 - **Cross-platform** — Linux, Windows, and macOS support
 
 ## Screenshots
@@ -119,7 +119,8 @@ xattr -c poisk-darwin-universal
 --window=<mode>        Window mode: "full" for fullscreen,
                        or "WIDTHxHEIGHT" (e.g., "720x576")
 --aspect               Use 4:3 aspect ratio correction
---grayscale            Display in grayscale mode
+--display=<type>       Monitor: rgbi (default), rgb (no intensity, as a TV via
+                       SCART), cga (brown) or composite (grayscale)
 --no-scanlines         Disable scanline effect (enabled by default)
 --no-texture-filter    Disable bilinear texture filtering (enabled by default)
 ```
@@ -158,7 +159,7 @@ other speeds.
 ### Display
 - **F11 + F** — Toggle fullscreen
 - **F11 + A** — Toggle 4:3 aspect ratio correction
-- **F11 + G** — Toggle grayscale mode
+- **F11 + D** — Cycle display type: RGBI, RGB, CGA, composite
 - **F11 + S** — Toggle scanlines effect
 - **F11 + Y** — Toggle texture filtering (bilinear/point)
 

@@ -429,7 +429,7 @@ begin
     'bios-rom:', 'fdc-rom:', 'hdc-rom:',
     'tape:', 'cartridge:',
     'fda:', 'fdb:', 'hdmaster:', 'hdslave:',
-    'turbo', 'window:', 'aspect', 'grayscale', 'no-texture-filter', 'no-scanlines',
+    'turbo', 'window:', 'aspect', 'display:', 'no-texture-filter', 'no-scanlines',
     'sound-trace:', 'speaker-cutoff:'
   ]);
   if ErrorMsg <> '' then begin
@@ -487,7 +487,11 @@ begin
     Settings.Machine.ContentionTStates := EnsureRange(
       StrToFloatDef(GetOptionValue('contention'),
         Settings.Machine.ContentionTStates, DefaultFormatSettings), 0, 100);
-  Settings.Video.GrayScale := HasOption('grayscale');
+  if HasOption('display') and not TryStrToDisplayType(
+    GetOptionValue('display'), Settings.Video.DisplayType) then
+    raise Exception.CreateFmt(
+      'Unknown display "%s" (expected rgbi, rgb, cga or composite)',
+      [GetOptionValue('display')]);
   Settings.Video.ScanLines := not HasOption('no-scanlines');
   Settings.Video.TextureFilter := not HasOption('no-texture-filter');
 
@@ -559,7 +563,14 @@ procedure TApplication.RunMachine;
     if IsKeyPressed(KEY_F8) then
       PrintOsd('Tape: ' + TapePositionAsText);
 
-    if IsKeyPressed(KEY_G) then Settings.Video.Grayscale := not Settings.Video.GrayScale;
+    if IsKeyPressed(KEY_D) then
+    begin
+      if Settings.Video.DisplayType = High(TDisplayType) then
+        Settings.Video.DisplayType := Low(TDisplayType)
+      else
+        Settings.Video.DisplayType := Succ(Settings.Video.DisplayType);
+      PrintOsd('[Video] Display: ' + DisplayTypeTitles[Settings.Video.DisplayType]);
+    end;
     if IsKeyPressed(KEY_S) then Settings.Video.ScanLines := not Settings.Video.ScanLines;
     if IsKeyPressed(KEY_A) then
       Settings.Window.AspectRatio := IfThen(IsZero(Settings.Window.AspectRatio), 4/3, 0);
@@ -708,7 +719,7 @@ begin
       HandleEmulatorKeys;
     end;
 
-    Computer.Video.Grayscale := Settings.Video.Grayscale;
+    Computer.Video.DisplayType := Settings.Video.DisplayType;
     ScanlinesEnabled := IfThen(Settings.Video.ScanLines, 1, 0);
 
     SetShaderValue(GfxShader,
@@ -1480,7 +1491,8 @@ begin
   writeln('  --window=<mode>          Window mode: "full" for fullscreen,');
   writeln('                           or "WIDTHxHEIGHT" (e.g., "720x576")');
   writeln('  --aspect                 Use 4:3 aspect ratio correction');
-  writeln('  --grayscale              Display in grayscale mode');
+  writeln('  --display=<type>         Monitor: rgbi (default), rgb (no intensity, as a');
+  writeln('                           TV via SCART), cga (brown) or composite (grayscale)');
   writeln('  --no-scanlines           Disable scanline effect (enabled by default)');
   writeln('  --no-texture-filter      Disable bilinear texture filtering (enabled by default)');
   writeln;

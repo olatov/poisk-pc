@@ -6,7 +6,7 @@ unit AppSettings;
 interface
 
 uses
-  Classes, SysUtils, Math, IniFiles;
+  Classes, SysUtils, Math, IniFiles, VideoController;
 
 type
 
@@ -46,7 +46,7 @@ type
     Video: record
       TextureFilter: Boolean;
       ScanLines: Boolean;
-      GrayScale: Boolean;
+      DisplayType: TDisplayType;
     end;
 
     Audio: TAudioSettings;
@@ -101,7 +101,7 @@ begin
 
     Config.WriteBool('Video', 'TextureFilter', Video.TextureFilter);
     Config.WriteBool('Video', 'ScanLines', Video.ScanLines);
-    Config.WriteBool('Video', 'GrayScale', Video.GrayScale);
+    Config.WriteString('Video', 'DisplayType', DisplayTypeNames[Video.DisplayType]);
 
     Config.WriteBool('Audio', 'Mute', Audio.Mute);
     Config.WriteFloat('Audio', 'Volume', Audio.Volume);
@@ -155,7 +155,9 @@ begin
 
     Video.TextureFilter := Config.ReadBool('Video', 'TextureFilter', True);
     Video.ScanLines := Config.ReadBool('Video', 'ScanLines', True);
-    Video.GrayScale := Config.ReadBool('Video', 'GrayScale', False);
+    if not TryStrToDisplayType(
+      Config.ReadString('Video', 'DisplayType', ''), Video.DisplayType) then
+      Video.DisplayType := dtRGBI;
 
     Audio.Mute := Config.ReadBool('Audio', 'Mute', False);
     Audio.Volume := Config.ReadFloat('Audio', 'Volume', 0.25);
