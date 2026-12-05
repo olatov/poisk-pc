@@ -35,8 +35,9 @@ var
   InFileNames: array of String;
   OutFileName, InFileName: String;
   InStream: TMemoryStream;
-  OutStream: TFileStream;
+  OutStream: TFileStream = nil;
   I: Integer;
+  StartPos, OutSize: Int64;
 const
   ComFileHeader: TBytes = (
     $8C, $C8,       { mov ax, cs }
@@ -81,19 +82,31 @@ begin
       OutFileName := OutFileName + '.com';
   end;
 
-  OutStream := TFileStream.Create(OutFileName, fmCreate);
   try
     try
-      Writeln('Writing ', OutFileName);
-
-      { Write header }
-      OutStream.WriteData(ComFileHeader, Length(ComFileHeader));
-      for I := 1 to ($100 - Length(ComFileHeader)) do OutStream.WriteByte(0);
-
-      { Load contents, checl for disk IO and DOS functions }
       InStream := TMemoryStream.Create;
       try
         InStream.LoadFromFile(InFileName);
+
+        { A tape image may already be a COM program with a PSP prepended, its
+          first bytes replaced by a stub that sets segments and does
+          JMP FAR xxxx:0100 to a fixed load segment. Strip the PSP instead of
+          wrapping it: the stub's absolute jump would leave our segment. }
+        StartPos := 0;
+        if (InStream.Size > $100)
+          and (PByte(InStream.Memory)[$0D] = $EA)
+          and (PWord(PByte(InStream.Memory) + $0E)^ = $0100)
+          and (PByte(InStream.Memory)[$50] = $CD)
+          and (PByte(InStream.Memory)[$51] = $21)
+          and (PByte(InStream.Memory)[$52] = $CB) then
+        begin
+          StartPos := $100;
+          Writeln(Format('PSP stub found (JMP FAR %.4x:0100) - stripping it',
+            [PWord(PByte(InStream.Memory) + $10)^]));
+        end;
+
+        { Check for disk IO and DOS functions }
+        InStream.Position := StartPos;
         while InStream.Position < InStream.Size do
           if (InStream.ReadByte = $CD) and (InStream.Position < InStream.Size) then
             case InStream.ReadByte of
@@ -102,10 +115,24 @@ begin
             else;
             end;
 
+        { COM file can be at most 64K minus PSP }
+        if StartPos = 0 then OutSize := $100 + InStream.Size
+        else OutSize := InStream.Size - StartPos;
+        if OutSize > $FF00 then raise Exception.Create('File too large');
+
+        Writeln('Writing ', OutFileName);
+        OutStream := TFileStream.Create(OutFileName, fmCreate);
+
+        { Write header }
+        if StartPos = 0 then
+        begin
+          OutStream.WriteData(ComFileHeader, Length(ComFileHeader));
+          for I := 1 to ($100 - Length(ComFileHeader)) do OutStream.WriteByte(0);
+        end;
+
         { Copy contents }
-        if InStream.Size > ($FFFF - $100) then Exception.Create('File too large');
-        InStream.Seek(0, soBeginning);
-        OutStream.CopyFrom(InStream, InStream.Size);
+        InStream.Position := StartPos;
+        OutStream.CopyFrom(InStream, InStream.Size - StartPos);
       finally
         FreeAndNil(InStream);
       end;

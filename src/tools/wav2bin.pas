@@ -119,6 +119,7 @@ var
   Data: Byte;
   ReadCount: Integer;
 begin
+  Result := 0; { end of data }
   ReadCount := Reader.ReadBuf(Data, 1);
   if ReadCount = 0 then Exit;
 
@@ -204,8 +205,9 @@ end;
 function TCassetteReader.TryParseFileHeader(AContents: TBytes; out
   AHeader: TCassetteFileHeader): Boolean;
 begin
-  if (Length(AContents) < SizeOf(AHeader)) or (not AContents[0] = $A5) then Exit(False);
+  if (Length(AContents) < SizeOf(AHeader)) or (AContents[0] <> $A5) then Exit(False);
   Move(AContents[0], AHeader, SizeOf(AHeader));
+  Result := True;
 end;
 
 function TCassetteReader.TryReadStartBit: Boolean;
