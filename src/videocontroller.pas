@@ -130,8 +130,12 @@ type
     FGrayscale: Boolean;
     FFrameTicks, FLineTicks: QWord;
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
-    FCurrentPalette: TPalette;
-    procedure UpdateCurrentPalette;
+    { Palette for every port 68h value, so that each row uses the one
+      latched for it }
+    FPalettes: array[Byte] of TPalette;
+    procedure UpdatePalettes;
+    procedure SetGrayscale(AValue: Boolean);
+    function GetCurrentPalette: TPalette;
     function GetBackgroundColor: TColor;
     function GetHorizRatrace: Boolean;
     function GetVertRetrace: Boolean;
@@ -140,7 +144,7 @@ type
   public
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
     { Show the composite VIDEO output levels instead of RGBI colours }
-    property Grayscale: Boolean read FGrayscale write FGrayscale;
+    property Grayscale: Boolean read FGrayscale write SetGrayscale;
     procedure RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
     property BackgroundColor: TColor read GetBackgroundColor;
     property LineBackgroundColor[ANumber: TVideoRows]: TColor read GetLineBackgroundColor;
@@ -150,7 +154,7 @@ type
     procedure BeginFrame;  { for synchronization }
     property VertRetrace: Boolean read GetVertRetrace;
     property HorizRetrace: Boolean read GetHorizRatrace;
-    property CurrentPalette: TPalette read FCurrentPalette;
+    property CurrentPalette: TPalette read GetCurrentPalette;
 
     { Memory bus device API }
     function GetMemoryBus: IMemoryBus;
@@ -201,8 +205,10 @@ var
   I, J: Integer;
   Addr, LineSegment: Word;
   Data, Attr, P68: Byte;
+  Palette: TPalette;
 begin
   P68 := FLinePort68[ANumber];
+  Palette := FPalettes[P68];
   LineSegment := ((P68 shr 6) and 1) shl 10;
 
   Addr := ((ANumber shr 1) * 80);
@@ -226,13 +232,13 @@ begin
       { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
       for J := 7 downto 0 do
       begin
-        ALine[I] := CurrentPalette[((Data shr J) and 1) or (Attr shl 1)];
+        ALine[I] := Palette[((Data shr J) and 1) or (Attr shl 1)];
         Inc(I);
       end
     else
       for J := 3 downto 0 do
       begin
-        ALine[I] := CurrentPalette[(Data shr (J * 2)) and %11];
+        ALine[I] := Palette[(Data shr (J * 2)) and %11];
         ALine[I + 1] := ALine[I];
         Inc(I, 2);
       end;
@@ -257,7 +263,7 @@ begin
     of D1 float high, i.e. COLEN = D7EN = 1 }
   Byte(FPort6ARegister) := $C0;
 
-  UpdateCurrentPalette;
+  UpdatePalettes;
 end;
 
 procedure TVideoController.Tick;
@@ -289,7 +295,7 @@ begin
   Result := CurrentPalette[0];
 end;
 
-procedure TVideoController.UpdateCurrentPalette;
+procedure TVideoController.UpdatePalettes;
 const
   U50ROM: array[0..$FF] of Byte = (
   {
@@ -333,30 +339,44 @@ var
   Index, P68: Byte;
   I: Integer;
 begin
-  P68 := Byte(FPort68Register);
-  ByteIndex.Bits[2] := P68.Bits[2];
-  ByteIndex.Bits[3] := P68.Bits[1];
-  ByteIndex.Bits[4] := P68.Bits[0];
-  ByteIndex.Bits[5] := P68.Bits[7];
-  ByteIndex.Bits[6] := P68.Bits[4];
-  ByteIndex.Bits[7] := P68.Bits[5];
-
-  for I := 0 to High(FCurrentPalette) do
+  for P68 := Low(FPalettes) to High(FPalettes) do
   begin
-    ByteIndex.Bits[0] := I.Bits[1];
-    ByteIndex.Bits[1] := I.Bits[0];
-    { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
-    Index := (not U50ROM[ByteIndex]) and $0F;
-    if Grayscale then
-      FCurrentPalette[I] := RGBIGrayLevels[Index]
-    else
-      FCurrentPalette[I] := RGBIColors[Index];
+    ByteIndex.Bits[2] := P68.Bits[2];
+    ByteIndex.Bits[3] := P68.Bits[1];
+    ByteIndex.Bits[4] := P68.Bits[0];
+    ByteIndex.Bits[5] := P68.Bits[7];
+    ByteIndex.Bits[6] := P68.Bits[4];
+    ByteIndex.Bits[7] := P68.Bits[5];
+
+    for I := Low(TPalette) to High(TPalette) do
+    begin
+      ByteIndex.Bits[0] := I.Bits[1];
+      ByteIndex.Bits[1] := I.Bits[0];
+      { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
+      Index := (not U50ROM[ByteIndex]) and $0F;
+      if Grayscale then
+        FPalettes[P68][I] := RGBIGrayLevels[Index]
+      else
+        FPalettes[P68][I] := RGBIColors[Index];
+    end;
   end;
+end;
+
+procedure TVideoController.SetGrayscale(AValue: Boolean);
+begin
+  if FGrayscale = AValue then Exit;
+  FGrayscale := AValue;
+  UpdatePalettes;
+end;
+
+function TVideoController.GetCurrentPalette: TPalette;
+begin
+  Result := FPalettes[Byte(FPort68Register)];
 end;
 
 function TVideoController.GetLineBackgroundColor(ANumber: TVideoRows): TColor;
 begin
-  Result := CurrentPalette[0];
+  Result := FPalettes[FLinePort68[ANumber]][0];
 end;
 
 function TVideoController.GetHorizRatrace: Boolean;
@@ -475,11 +495,7 @@ procedure TVideoController.OnIOWrite(
   Sender: IIOBusDevice; AAddress: Word; AData: Byte);
 begin
   case AAddress of
-    $68:
-      begin
-        Move(AData, FPort68Register, 1);
-        UpdateCurrentPalette;
-      end;
+    $68: Move(AData, FPort68Register, 1);
 
     $6A: Move(AData, FPort6ARegister, 1);
 
