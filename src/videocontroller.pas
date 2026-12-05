@@ -59,15 +59,21 @@ const
   );
 
 type
+  TPalette = array[0..3] of TColor;
+
   { TVideoController }
 
   TVideoController = class(TComponent, IMemoryBusDevice, IIOBusDevice)
+  public
+    const
+      StartAddress = $B8000;
+      MemorySize = 1024 * 32;
+      EndAddress = StartAddress + MemorySize - 1;
   private
     { The hardware has no text modes: BIOS text modes are 320/640 graphics
       on display bank 1, with COLEN/D7EN (port 6Ah) handling the 80-column
       colour flag. Port 68h bit 7 selects 640, bit 6 the bank. }
     const
-      BaseSegment = $B800;
       FrameLines = 352;
       { Frame line of the first visible row, after the vertical retrace at
         lines 0-15. The real vertical layout is unknown (no dump of the
@@ -76,7 +82,6 @@ type
         between the river and the road, as on a CGA. }
       FirstVisibleLine = 85;
     procedure ActivateTrap(const AOffset: Word; const AData: Byte = 0);
-    function GetColor(AColorIndex: Byte; P68: Byte): TColor;
   private
     FLatch: array[$28..$2A] of Byte;
 
@@ -118,12 +123,15 @@ type
     procedure SetRegisters(AValue: TCGARegisters);
     procedure SetSelectedRegister(AValue: Byte);
   private
+    FMemory: array[0..(MemorySize - 1)] of Byte;
     FIOBus: IIOBus;
     FMemoryBus: IMemoryBus;
     FNmiTrigger: INmiTrigger;
     FGrayscale: Boolean;
     FFrameTicks, FLineTicks: QWord;
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
+    FCurrentPalette: TPalette;
+    procedure UpdateCurrentPalette;
     function GetBackgroundColor: TColor;
     function GetHorizRatrace: Boolean;
     function GetVertRetrace: Boolean;
@@ -142,6 +150,7 @@ type
     procedure BeginFrame;  { for synchronization }
     property VertRetrace: Boolean read GetVertRetrace;
     property HorizRetrace: Boolean read GetHorizRatrace;
+    property CurrentPalette: TPalette read FCurrentPalette;
 
     { Memory bus device API }
     function GetMemoryBus: IMemoryBus;
@@ -177,7 +186,110 @@ begin
   FSelectedRegister := AValue;
 end;
 
-function TVideoController.GetColor(AColorIndex: Byte; P68: Byte): TColor;
+procedure TVideoController.ActivateTrap(
+  const AOffset: Word; const AData: Byte = 0);
+begin
+  FLatch[$28] := Lo(AOffset);
+  FLatch[$29] := Hi(AOffset);
+  FLatch[$2A] := AData;
+  if (FPort68Register.NmiDisable = 0) and Assigned(NmiTrigger) then
+    NmiTrigger.RaiseNmi;
+end;
+
+procedure TVideoController.RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
+var
+  I, J: Integer;
+  Addr, LineSegment: Word;
+  Data, Attr, P68: Byte;
+begin
+  P68 := FLinePort68[ANumber];
+  LineSegment := ((P68 shr 6) and 1) shl 10;
+
+  Addr := ((ANumber shr 1) * 80);
+  if (Odd(ANumber)) then Inc(Addr, $2000);
+
+  Addr := (Addr + ((FRegisters[$0C] shl 8) or FRegisters[$0D]) shl 1) and $3FFF;
+
+  I := Low(ALine);
+  while I <= High(ALine) do
+  begin
+    Data := FMemory[(LineSegment shl 4) + Addr];
+
+    { D73 holds bit 7 of the byte for all its pixels; D1C gates it with COLEN }
+    Attr := (Data shr 7) and FPort6ARegister.ColorEnable;
+
+    { D1A/D1B: bit 7 reaches the pixel shifter only when D7EN is set }
+    if FPort6ARegister.D7Enable = 0 then
+      Data := Data and $7F;
+
+    if P68 and $80 <> 0 then
+      { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
+      for J := 7 downto 0 do
+      begin
+        ALine[I] := CurrentPalette[((Data shr J) and 1) or (Attr shl 1)];
+        Inc(I);
+      end
+    else
+      for J := 3 downto 0 do
+      begin
+        ALine[I] := CurrentPalette[(Data shr (J * 2)) and %11];
+        ALine[I + 1] := ALine[I];
+        Inc(I, 2);
+      end;
+
+    Inc(Addr);
+  end;
+end;
+
+function TVideoController.GetVertRetrace: Boolean;
+begin
+  Result := FFrameTicks < FVertRetraceDuration;
+end;
+
+constructor TVideoController.Create(AOwner: TComponent; AFrameDuration: QWord);
+begin
+  inherited Create(AOwner);
+  FLineDuration := AFrameDuration div FrameLines;
+  FVertRetraceDuration := FLineDuration * 16;
+  FHorizRetraceDuration := (FLineDuration div 5);
+
+  { Until the BIOS programs the PPI, port C is an input and the TTL inputs
+    of D1 float high, i.e. COLEN = D7EN = 1 }
+  Byte(FPort6ARegister) := $C0;
+
+  UpdateCurrentPalette;
+end;
+
+procedure TVideoController.Tick;
+var
+  Row: Int64;
+begin
+  Inc(FFrameTicks);
+  Inc(FLineTicks);
+  if FLineTicks >= FLineDuration then
+  begin
+    FLineTicks := 0;
+
+    { The beam starts a new line: latch the palette for it }
+    Row := Int64(FFrameTicks div FLineDuration) - FirstVisibleLine;
+    if InRange(Row, Low(TVideoRows), High(TVideoRows)) then
+      FLinePort68[Row] := Byte(FPort68Register);
+  end;
+end;
+
+procedure TVideoController.BeginFrame;
+begin
+  FFrameTicks := 0;
+  FLineTicks := 0;
+end;
+
+function TVideoController.GetBackgroundColor: TColor;
+begin
+  { Pixel value 0 always maps to the background in the palette PROM }
+  Result := CurrentPalette[0];
+end;
+
+procedure TVideoController.UpdateCurrentPalette;
 const
   U50ROM: array[0..$FF] of Byte = (
   {
@@ -218,11 +330,10 @@ const
   );
 var
   ByteIndex: Byte = 0;
-  Index: Byte;
+  Index, P68: Byte;
+  I: Integer;
 begin
-  ByteIndex.Bits[0] := AColorIndex.Bits[1];
-  ByteIndex.Bits[1] := AColorIndex.Bits[0];
-
+  P68 := Byte(FPort68Register);
   ByteIndex.Bits[2] := P68.Bits[2];
   ByteIndex.Bits[3] := P68.Bits[1];
   ByteIndex.Bits[4] := P68.Bits[0];
@@ -230,118 +341,22 @@ begin
   ByteIndex.Bits[6] := P68.Bits[4];
   ByteIndex.Bits[7] := P68.Bits[5];
 
-  { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
-  Index := (not U50ROM[ByteIndex]) and $0F;
-  if Grayscale then
-    Result := RGBIGrayLevels[Index]
-  else
-    Result := RGBIColors[Index];
-end;
-
-procedure TVideoController.ActivateTrap(
-  const AOffset: Word; const AData: Byte = 0);
-begin
-  FLatch[$28] := Lo(AOffset);
-  FLatch[$29] := Hi(AOffset);
-  FLatch[$2A] := AData;
-  if (FPort68Register.NmiDisable = 0) and Assigned(NmiTrigger) then
-    NmiTrigger.RaiseNmi;
-end;
-
-procedure TVideoController.RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
-var
-  I, J: Integer;
-  Addr, LineSegment: Word;
-  Data, Attr, P68: Byte;
-begin
-  P68 := FLinePort68[ANumber];
-  LineSegment := BaseSegment + (((P68 shr 6) and 1) shl 10);
-
-  Addr := ((ANumber shr 1) * 80);
-  if (Odd(ANumber)) then Inc(Addr, $2000);
-
-  Addr := (Addr + ((FRegisters[$0C] shl 8) or FRegisters[$0D]) shl 1) and $3FFF;
-
-  I := Low(ALine);
-  while I <= High(ALine) do
+  for I := 0 to High(FCurrentPalette) do
   begin
-    Data := ReadMemoryByte((LineSegment shl 4) + Addr);
-
-    { D73 holds bit 7 of the byte for all its pixels; D1C gates it with COLEN }
-    Attr := (Data shr 7) and FPort6ARegister.ColorEnable;
-
-    { D1A/D1B: bit 7 reaches the pixel shifter only when D7EN is set }
-    if FPort6ARegister.D7Enable = 0 then
-      Data := Data and $7F;
-
-    if P68 and $80 <> 0 then
-      { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
-      for J := 7 downto 0 do
-      begin
-        ALine[I] := GetColor(((Data shr J) and 1) or (Attr shl 1), P68);
-        Inc(I);
-      end
+    ByteIndex.Bits[0] := I.Bits[1];
+    ByteIndex.Bits[1] := I.Bits[0];
+    { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
+    Index := (not U50ROM[ByteIndex]) and $0F;
+    if Grayscale then
+      FCurrentPalette[I] := RGBIGrayLevels[Index]
     else
-      for J := 3 downto 0 do
-      begin
-        ALine[I] := GetColor((Data shr (J * 2)) and %11, P68);
-        ALine[I + 1] := ALine[I];
-        Inc(I, 2);
-      end;
-
-    Inc(Addr);
+      FCurrentPalette[I] := RGBIColors[Index];
   end;
-end;
-
-function TVideoController.GetVertRetrace: Boolean;
-begin
-  Result := FFrameTicks < FVertRetraceDuration;
-end;
-
-constructor TVideoController.Create(AOwner: TComponent; AFrameDuration: QWord);
-begin
-  inherited Create(AOwner);
-  FLineDuration := AFrameDuration div FrameLines;
-  FVertRetraceDuration := FLineDuration * 16;
-  FHorizRetraceDuration := (FLineDuration div 5);
-
-  { Until the BIOS programs the PPI, port C is an input and the TTL inputs
-    of D1 float high, i.e. COLEN = D7EN = 1 }
-  Byte(FPort6ARegister) := $C0;
-end;
-
-procedure TVideoController.Tick;
-var
-  Row: Int64;
-begin
-  Inc(FFrameTicks);
-  Inc(FLineTicks);
-  if FLineTicks >= FLineDuration then
-  begin
-    FLineTicks := 0;
-
-    { The beam starts a new line: latch the palette for it }
-    Row := Int64(FFrameTicks div FLineDuration) - FirstVisibleLine;
-    if InRange(Row, Low(TVideoRows), High(TVideoRows)) then
-      FLinePort68[Row] := Byte(FPort68Register);
-  end;
-end;
-
-procedure TVideoController.BeginFrame;
-begin
-  FFrameTicks := 0;
-  FLineTicks := 0;
-end;
-
-function TVideoController.GetBackgroundColor: TColor;
-begin
-  { Pixel value 0 always maps to the background in the palette PROM }
-  Result := GetColor(0, Byte(FPort68Register));
 end;
 
 function TVideoController.GetLineBackgroundColor(ANumber: TVideoRows): TColor;
 begin
-  Result := GetColor(0, FLinePort68[ANumber]);
+  Result := CurrentPalette[0];
 end;
 
 function TVideoController.GetHorizRatrace: Boolean;
@@ -368,14 +383,15 @@ end;
 
 function TVideoController.ReadMemoryByte(AAddress: TPhysicalAddress): Byte;
 begin
-  if not Assigned(MemoryBus) then Exit;
+  if not Assigned(MemoryBus) then Exit($FF);
   MemoryBus.InvokeRead(Self, AAddress, Result);
 end;
 
 function TVideoController.OnMemoryRead(Sender: IMemoryBusDevice;
   AAddress: TPhysicalAddress; out AData: Byte): Boolean;
 begin
-  Result := False;
+  Result := InRange(AAddress, StartAddress, EndAddress);
+  if Result then AData := FMemory[AAddress - StartAddress];
 end;
 
 procedure TVideoController.OnMemoryWrite(Sender: IMemoryBusDevice;
@@ -383,11 +399,12 @@ procedure TVideoController.OnMemoryWrite(Sender: IMemoryBusDevice;
 var
   Offset: Word;
 begin
-  if InRange(AAddress, $B8000, $BFFFF) then
+  if InRange(AAddress, StartAddress, EndAddress) then
   begin
     { NMI trap }
 
-    Offset := AAddress - $B8000;
+    Offset := AAddress - StartAddress;
+    FMemory[Offset] := AData;
     if Offset < $4000 then ActivateTrap(Offset);
   end;
 end;
@@ -458,7 +475,11 @@ procedure TVideoController.OnIOWrite(
   Sender: IIOBusDevice; AAddress: Word; AData: Byte);
 begin
   case AAddress of
-    $68: Move(AData, FPort68Register, 1);
+    $68:
+      begin
+        Move(AData, FPort68Register, 1);
+        UpdateCurrentPalette;
+      end;
 
     $6A: Move(AData, FPort6ARegister, 1);
 

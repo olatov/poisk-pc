@@ -32,7 +32,6 @@ const
 
   RamAddress      = $00000;
   BiosAddress     = $FE000;
-  VideoAddress    = $B8000;
   CartAddress     = $C0000;
   FdcRomAddress   = $E0000;
   XTIDERomAddress = $E2000;
@@ -180,6 +179,11 @@ begin
     Result, 1024 * (Configuration.RamSize - 32), RamAddress);
   Result.AddMemory(SystemRam);
 
+  { Video }
+  VideoController := TVideoController.Create(
+    Result, Settings.Machine.ClockSpeed div FPS);
+  Result.Video := VideoController;
+
   { On-board DRAM is shared with the video controller, so CPU accesses to it
     are slowed down. Its top 32 KB is remapped to B800; the rest is at the
     bottom of the address space. RAM on expansion cards is not contended. }
@@ -187,21 +191,13 @@ begin
   Result.MemoryBus.SetContended(
     RamAddress, RamAddress + 1024 * (OnboardSize - 32) - 1, True);
   Result.MemoryBus.SetContended(
-    VideoAddress, VideoAddress + 1024 * 32 - 1, True);
+    VideoController.StartAddress, VideoController.EndAddress, True);
   Result.ClockSpeed := Settings.Machine.ClockSpeed;
   Result.ContentionTStates := Settings.Machine.ContentionTStates;
 
   BiosRomBlock := TRomMemoryBlock.Create(Result, 1024 * 8, BiosAddress);
   BiosRomBlock.LoadBytes(Configuration.BiosRom);
   Result.AddMemory(BiosRomBlock);
-
-  VideoRam := TRamMemoryBlock.Create(Result, 1024 * 32, VideoAddress);
-  Result.AddMemory(VideoRam);
-
-  { Video }
-  VideoController := TVideoController.Create(
-    Result, Settings.Machine.ClockSpeed div FPS);
-  Result.Video := VideoController;
 
   Result.Video.NmiTrigger := TNmiTrigger.Create(Result);
   Result.Video.NmiTrigger.AttachCpu(Result.Cpu);

@@ -104,7 +104,7 @@ end;
 
 function TRamMemoryBlock.ReadByte(AOffset: UInt32): Byte;
 begin
-  if AOffset > High(FData) then Exit;
+  if AOffset > High(FData) then Exit($FF);
   Result := FData[AOffset];
 end;
 
@@ -231,7 +231,7 @@ end;
 procedure TMemoryBus.InvokeWrite(
   ADevice: IMemoryBusDevice; AAddress: TPhysicalAddress; AData: Byte);
 var
-  Device: IMemoryBusDevice;
+  I: Integer;
 begin
   if not InRange(AAddress, Low(TPhysicalAddress), High(TPhysicalAddress)) then
     raise Exception.CreateFmt('Address out of range: %.x', [AAddress]);
@@ -239,14 +239,14 @@ begin
   if (ADevice = FBusMaster) and FContended[AAddress shr ContentionPageBits] then
     Inc(FContendedAccesses);
 
-  for Device in FDevices do
-    if (Device <> ADevice) then Device.OnMemoryWrite(ADevice, AAddress, AData);
+  for I :=0 to High(FDevices) do
+    if (FDevices[I] <> ADevice) then FDevices[I].OnMemoryWrite(ADevice, AAddress, AData);
 end;
 
 procedure TMemoryBus.InvokeRead(
   ADevice: IMemoryBusDevice; AAddress: TPhysicalAddress; out AData: Byte);
 var
-  Device: IMemoryBusDevice;
+  I: Integer;
 begin
   if not InRange(AAddress, Low(TPhysicalAddress), High(TPhysicalAddress)) then
     raise Exception.CreateFmt('Address out of range: %.x', [AAddress]);
@@ -254,9 +254,9 @@ begin
   if (ADevice = FBusMaster) and FContended[AAddress shr ContentionPageBits] then
     Inc(FContendedAccesses);
 
-  for Device in FDevices do
-    if (Device <> ADevice)
-        and Device.OnMemoryRead(ADevice, AAddress, AData) then Exit;
+  for I := 0 to High(FDevices) do
+    if (FDevices[I] <> ADevice)
+      and FDevices[I].OnMemoryRead(ADevice, AAddress, AData) then Exit;
   AData := $FF;
 end;
 
