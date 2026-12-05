@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Math, Hardware,
-  Cpu8088;
+  Cpu8088, BoardRevision;
 
 const
   { Colours are $AABBGGRR: R, G, B, A bytes in memory, as raylib's RGBA8 }
@@ -128,6 +128,7 @@ type
     FMemoryBus: IMemoryBus;
     FNmiTrigger: INmiTrigger;
     FGrayscale: Boolean;
+    FRevision: TBoardRevision;
     FFrameTicks, FLineTicks: QWord;
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
     { Palette for every port 68h value, so that each row uses the one
@@ -135,6 +136,7 @@ type
     FPalettes: array[Byte] of TPalette;
     procedure UpdatePalettes;
     procedure SetGrayscale(AValue: Boolean);
+    procedure SetRevision(AValue: TBoardRevision);
     function GetCurrentPalette: TPalette;
     function GetBackgroundColor: TColor;
     function GetHorizRatrace: Boolean;
@@ -145,6 +147,8 @@ type
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
     { Show the composite VIDEO output levels instead of RGBI colours }
     property Grayscale: Boolean read FGrayscale write SetGrayscale;
+    { Selects the U50 palette PROM of the board revision }
+    property Revision: TBoardRevision read FRevision write SetRevision;
     procedure RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
     property BackgroundColor: TColor read GetBackgroundColor;
     property LineBackgroundColor[ANumber: TVideoRows]: TColor read GetLineBackgroundColor;
@@ -176,6 +180,8 @@ type
   end;
 
 implementation
+
+{$I U50PROM.inc}
 
 { TVideoController }
 
@@ -225,10 +231,9 @@ begin
     Attr := (Data shr 7) and FPort6ARegister.ColorEnable;
 
     { D1A/D1B: bit 7 reaches the pixel shifter only when D7EN is set }
-    if FPort6ARegister.D7Enable = 0 then
-      Data := Data and $7F;
+    if FPort6ARegister.D7Enable = 0 then Data.Bits[7] := False;
 
-    if P68 and $80 <> 0 then
+    if P68.Bits[7] then
       { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
       for J := 7 downto 0 do
       begin
@@ -255,6 +260,8 @@ end;
 constructor TVideoController.Create(AOwner: TComponent; AFrameDuration: QWord);
 begin
   inherited Create(AOwner);
+  FRevision := DefaultBoardRevision;
+
   FLineDuration := AFrameDuration div FrameLines;
   FVertRetraceDuration := FLineDuration * 16;
   FHorizRetraceDuration := (FLineDuration div 5);
@@ -296,44 +303,6 @@ begin
 end;
 
 procedure TVideoController.UpdatePalettes;
-const
-  U50ROM: array[0..$FF] of Byte = (
-  {
-    Rev 1989 PROM
-    $00, $01, $02, $03, $01, $01, $02, $03, $02, $01, $02, $03, $03, $01, $02, $03,
-    $01, $04, $02, $03, $05, $01, $02, $03, $06, $01, $02, $03, $07, $01, $02, $03,
-    $00, $00, $07, $02, $01, $01, $02, $03, $02, $02, $01, $01, $03, $03, $04, $01,
-    $04, $04, $01, $02, $05, $05, $06, $03, $04, $04, $07, $01, $07, $07, $00, $01,
-    $00, $05, $06, $07, $01, $05, $06, $07, $02, $05, $06, $07, $03, $05, $06, $07,
-    $04, $05, $06, $07, $05, $05, $06, $06, $06, $05, $06, $07, $07, $05, $06, $07,
-    $00, $00, $03, $03, $01, $01, $03, $02, $02, $02, $05, $01, $03, $03, $05, $04,
-    $04, $04, $05, $03, $05, $05, $04, $02, $04, $04, $03, $01, $07, $07, $01, $04,
-    $08, $09, $0A, $0B, $09, $09, $0A, $0B, $0A, $09, $0A, $0B, $0B, $09, $0A, $0B,
-    $0C, $09, $0A, $0B, $0D, $09, $0A, $0B, $0E, $09, $0A, $0B, $0F, $09, $0A, $0B,
-    $08, $08, $0F, $0A, $09, $09, $0A, $0B, $0A, $0A, $09, $09, $0B, $0B, $0C, $09,
-    $0C, $0C, $09, $0A, $0D, $0D, $0E, $0B, $0C, $0C, $0F, $09, $0F, $0F, $08, $09,
-    $08, $0D, $0E, $0F, $09, $0D, $0E, $0F, $0A, $0D, $0E, $0F, $0B, $0D, $0E, $0F,
-    $0C, $0D, $0E, $0F, $0D, $0D, $0E, $0F, $0E, $0D, $0E, $0F, $0F, $0D, $0E, $0F,
-    $08, $08, $0B, $0B, $09, $09, $0B, $0A, $0A, $0A, $0D, $09, $0B, $0B, $0D, $0C,
-    $0C, $0C, $0D, $0B, $0D, $0D, $0C, $0A, $0C, $0C, $0B, $09, $0F, $0F, $09, $09
-  }
-    $F, $E, $D, $C, $E, $E, $D, $C, $D, $E, $D, $C, $C, $E, $D, $C,
-    $B, $E, $D, $C, $A, $E, $D, $C, $9, $E, $D, $C, $8, $E, $D, $C,
-    $F, $F, $8, $9, $E, $E, $8, $9, $D, $D, $8, $9, $C, $C, $8, $9,
-    $B, $B, $8, $9, $A, $A, $8, $9, $9, $9, $8, $9, $8, $8, $8, $9,
-    $7, $6, $5, $4, $6, $6, $5, $4, $5, $6, $5, $4, $4, $6, $5, $4,
-    $3, $6, $5, $4, $2, $6, $5, $4, $1, $6, $5, $4, $0, $6, $5, $4,
-    $7, $7, $0, $1, $6, $6, $0, $1, $5, $5, $0, $1, $4, $4, $0, $1,
-    $3, $3, $0, $1, $2, $2, $0, $1, $1, $1, $0, $1, $0, $0, $0, $1,
-    $F, $A, $9, $8, $E, $A, $9, $8, $D, $A, $9, $8, $C, $A, $9, $8,
-    $B, $A, $9, $8, $A, $A, $9, $8, $9, $A, $9, $8, $8, $A, $9, $8,
-    $F, $F, $8, $9, $E, $E, $8, $9, $D, $D, $8, $9, $C, $C, $8, $9,
-    $B, $B, $8, $9, $A, $A, $8, $9, $9, $9, $8, $9, $8, $8, $8, $9,
-    $7, $2, $1, $0, $6, $2, $1, $0, $5, $2, $1, $0, $4, $2, $1, $0,
-    $3, $2, $1, $0, $2, $2, $1, $0, $1, $2, $1, $0, $0, $2, $1, $0,
-    $7, $7, $0, $1, $6, $6, $0, $1, $5, $5, $0, $1, $4, $4, $0, $1,
-    $3, $3, $0, $1, $2, $2, $0, $1, $1, $1, $0, $1, $0, $0, $0, $1
-  );
 var
   ByteIndex: Byte = 0;
   Index, P68: Byte;
@@ -352,8 +321,15 @@ begin
     begin
       ByteIndex.Bits[0] := I.Bits[1];
       ByteIndex.Bits[1] := I.Bits[0];
-      { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
-      Index := (not U50ROM[ByteIndex]) and $0F;
+
+      case FRevision of
+        br1989:
+          Index := U50_PROM_Rev1989[ByteIndex] and $0F;
+        br1991:
+          { PROM outputs are active-low (PR/, PG/, PB/, PI/ on the rev. 1991 sheet) }
+          Index := (not U50_PROM_Rev1991[ByteIndex]) and $0F;
+      end;
+
       if Grayscale then
         FPalettes[P68][I] := RGBIGrayLevels[Index]
       else
@@ -366,6 +342,13 @@ procedure TVideoController.SetGrayscale(AValue: Boolean);
 begin
   if FGrayscale = AValue then Exit;
   FGrayscale := AValue;
+  UpdatePalettes;
+end;
+
+procedure TVideoController.SetRevision(AValue: TBoardRevision);
+begin
+  if FRevision = AValue then Exit;
+  FRevision := AValue;
   UpdatePalettes;
 end;
 
@@ -446,7 +429,7 @@ end;
 
 function TVideoController.ReadIOByte(AAddress: Word): Byte;
 begin
-
+  Result := $FF;
 end;
 
 function TVideoController.OnIORead(

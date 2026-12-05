@@ -160,6 +160,40 @@
         <Filename Value="poisk.rc"/>
         <IsPartOfProject Value="True"/>
       </Unit>
+      <Unit>
+        <Filename Value="interrupts.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="Interrupts"/>
+      </Unit>
+      <Unit>
+        <Filename Value="videocontroller.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="VideoController"/>
+      </Unit>
+      <Unit>
+        <Filename Value="machine.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="Machine"/>
+      </Unit>
+      <Unit>
+        <Filename Value="timer.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="Timer"/>
+      </Unit>
+      <Unit>
+        <Filename Value="memory.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="Memory"/>
+      </Unit>
+      <Unit>
+        <Filename Value="U50PROM.inc"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="boardrevision.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="BoardRevision"/>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

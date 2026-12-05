@@ -55,11 +55,22 @@ poisk-windows-x86_64.exe --bios-rom=rom/demo.rom
 
 If a window appears with "POISK Demo ROM" and color bars, the emulator is working correctly.
 
-For a full system, you'll need a complete BIOS ROM (not included):
+For a full system, you'll need the original ROMs (not included). Put them in the `rom`
+folder (of the current directory, or next to the executable) under these names, and they are
+loaded without any options:
+
+| File | Loaded |
+|---|---|
+| `bios-1991.rom`, `bios-1989.rom` | BIOS of the `--revision` chosen (default 1991) |
+| `fdc-b504.rom` | with any floppy or hard disk image attached |
+| `hdc-xtide.rom` | with a hard disk image attached |
 
 ```bash
-./poisk-linux-x86_64 --bios-rom=rom/bios-1991.rom
+./poisk-linux-x86_64
+./poisk-linux-x86_64 --fda=dos.img
 ```
+
+The `--bios-rom`, `--fdc-rom` and `--hdc-rom` options load a ROM from another file.
 
 ### macOS Security Note
 
@@ -73,15 +84,18 @@ xattr -c poisk-darwin-universal
 
 ### Hardware Configuration
 ```
---model=<128|512>      Board revision: 128 or 512 KB on-board RAM (default: 128)
+--model=<128|512>      128 or 512 KB on-board RAM (default: 128)
 --ramsize=<size>       Set RAM size in KB (32-640, default: on-board size);
                        RAM beyond on-board is an expansion card
 --contention=<n>       CPU T-states lost per access to on-board RAM
                        (0 disables, default: 2.45)
---bios-rom=<file>      Load BIOS ROM file (required for boot)
---keyboard=<1991|1989> Keyboard layout of the BIOS revision (default: 1991)
---fdc-rom=<file>       Load FDC (Floppy Disk Controller) ROM
---hdc-rom=<file>       Load HDC (Hard Disk Controller) ROM
+--bios-rom=<file>      Load BIOS ROM file (default: rom/bios-<revision>.rom)
+--revision=<1991|1989> Board and BIOS revision: keyboard layout and palette PROM
+                       (default: 1991)
+--fdc-rom=<file>       Load FDC (Floppy Disk Controller) ROM, used with any disk
+                       attached (default: rom/fdc-b504.rom)
+--hdc-rom=<file>       Load HDC (Hard Disk Controller) ROM, used with a hard disk
+                       attached (default: rom/hdc-xtide.rom)
 ```
 
 ### Storage Devices
@@ -89,16 +103,14 @@ xattr -c poisk-darwin-universal
 --cartridge=<file>     Load cartridge ROM image
 --fda=<file>           Mount floppy disk image as drive A:
                        (supports 360KB and 720KB formats)
-                       (requires --fdc-rom for controller)
 --fdb=<file>           Mount floppy disk image as drive B: 
                        (supports 360KB and 720KB formats)
-                       (requires --fdc-rom for controller)
 --hdmaster=<file>      Mount hard disk image as master drive
                        (CHS geometry: 16 heads, 63 sectors/track)
-                       (requires --hdc-rom for controller)
+                       (loads the HDC ROM and the FDC ROM, which provides INT 13h)
 --hdslave=<file>       Mount hard disk image as slave drive
                        (CHS geometry:  16 heads, 63 sectors/track)
-                       (requires --hdc-rom for controller)
+                       (loads the HDC ROM and the FDC ROM, which provides INT 13h)
 --tape=<file>          Load cassette tape file (PCM WAV format)
 ```
 
@@ -263,7 +275,7 @@ A: BK means CR (Carriage Return), essentially it's the "Enter" key on your keybo
 A: Right Ctrl key (Right Command on macOS), with either BIOS. With BIOS v1991 the screen background color changes to blue when Cyrillic is active.
 
 **Q: The keys are all wrong with the 1989 BIOS. What do I do?**  
-A: Start the emulator with `--keyboard=1989`. The 1989 BIOS reads the same key matrix as a different (GOST) keyboard:
+A: Start the emulator with `--revision=1989`. The 1989 BIOS reads the same key matrix as a different (GOST) keyboard:
 
 - The digit row works like the Russian typewriter layout: punctuation without Shift, digits with Shift.
 

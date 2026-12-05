@@ -5,16 +5,9 @@ unit Keyboard;
 interface
 
 uses
-  Classes, SysUtils, Hardware;
+  Classes, SysUtils, Hardware, BoardRevision;
 
 type
-
-  { Keycaps of the Poisk keyboard as interpreted by a BIOS revision.
-    The matrix wiring is the same; the scancode tables differ. }
-  TKeyboardLayout = (
-    kl1991,   { BIOS (C)1991: PC-like layout }
-    kl1989    { POISK (C) 1989 UkSSR: GOST layout with SHIFT2 and РУС/ЛАТ keys }
-  );
 
   { TKeyboard }
 
@@ -63,7 +56,7 @@ type
   private
     FIOBus: IIOBus;
     FKeyState: array[Low(TKey)..High(TKey)] of Boolean;
-    FLayout: TKeyboardLayout;
+    FRevision: TBoardRevision;
 
     FScanCode: Byte;
     function GetActiveRow: Byte;
@@ -74,7 +67,9 @@ type
   public
     property KeyState[AKey: TKey]: Boolean read GetKeyState write SetKeyState; default;
     property ActiveRow: Byte read GetActiveRow;
-    property Layout: TKeyboardLayout read FLayout write FLayout;
+    { The matrix wiring is the same on every revision; the scancode tables
+      of the BIOS differ }
+    property Revision: TBoardRevision read FRevision write FRevision;
 
     { IO bus device API }
     function GetIOBus: IIOBus;
@@ -91,8 +86,8 @@ type
   TKeyMatrix = array[0..7, 0..11] of TKeyboard.TKey;
 
 const
-  KeyMatrix: array[TKeyboardLayout] of TKeyMatrix = (
-    { kl1991 }
+  KeyMatrix: array[TBoardRevision] of TKeyMatrix = (
+    { br1991 }
     (
       (keyRightBracket, keyNumPad5, keyNone, keySemiColon, keyNone, keyEnter, keyNumPad8, keyNumPad2,
         keyD0, keyO, keyMinus, keyApostrophe),
@@ -111,7 +106,7 @@ const
       (keyD3, keyPrintScreen, keyTab, keyY, keyD2, keyF10, keyD1, keyNone { UKR i },
         keyNone, keyU, keyD5, keyD4)
     ),
-    { kl1989: LINE1..LINE8 from TBL_KBDP.ASM, see docs/bios-1989.md }
+    { br1989: LINE1..LINE8 from TBL_KBDP.ASM, see docs/bios-1989.md }
     (
       (keyCyrHardSign, keyNumPad5, keyNone, keyCyrZhe, keySlash, keyEnter, keyNumPad8, keyNumPad2,
         keyGostS12, keyO, keyGostS11, keyCyrE),
@@ -168,7 +163,7 @@ begin
   for Row := 0 to 7 do
     if ScanCode and (1 shl Row) <> 0 then
       for I := AFirst to ALast do
-        if Self[KeyMatrix[Layout, Row, I]] then
+        if Self[KeyMatrix[Revision, Row, I]] then
           Result := Result and not (1 shl (I - AFirst));
 end;
 
@@ -190,6 +185,7 @@ end;
 function TKeyboard.ReadIOByte(AAddress: Word): Byte;
 begin
   { n / a }
+  Result := $FF;
 end;
 
 function TKeyboard.OnIORead(

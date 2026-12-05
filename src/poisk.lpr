@@ -18,7 +18,7 @@ uses
   System.IOUtils, CustApp,
   RayLib, RayMath,
   Cpu8088, Memory, IO, Machine, VideoController,
-  Interrupts, Hardware, Keyboard, Dump, Timer, AppSettings, Cassette,
+  Interrupts, Hardware, Keyboard, BoardRevision, Dump, Timer, AppSettings, Cassette,
   FloppyDiskController, SpeakerSound, Debugger, XTIDEController;
 
 const
@@ -101,7 +101,7 @@ type
         RamSize: Integer;
         { On-board RAM (KB), shared with the video controller }
         OnboardRamSize: Integer;
-        KeyboardLayout: TKeyboardLayout;
+        Revision: TBoardRevision;
         BiosRom, FdcRom, HdcRom: TBytes;
         Tape: TStream;
         Cartridge: TBytes;
@@ -135,7 +135,7 @@ type
     procedure RenderDisplay(AVideo: TVideoController);
     procedure RunMachine;
     procedure RenderOsd;
-    procedure BuildKeyboardMap(ALayout: TKeyboardLayout);
+    procedure BuildKeyboardMap(ARevision: TBoardRevision);
     function HandleBootstrap(const Cpu: TCpu8088): Boolean;
     function HandleDiskIO: Boolean;
     procedure UpdateKeyboard(AKeyboard: TKeyboard);
@@ -272,6 +272,7 @@ begin
   { Video }
   VideoController := TVideoController.Create(
     Result, Settings.Machine.ClockSpeed div FPS);
+  VideoController.Revision := Configuration.Revision;
   Result.Video := VideoController;
 
   { On-board DRAM is shared with the video controller, so CPU accesses to it
@@ -294,7 +295,7 @@ begin
 
   { Keyboard }
   FKeyboard := TKeyboard.Create(Result);
-  FKeyboard.Layout := Configuration.KeyboardLayout;
+  FKeyboard.Revision := Configuration.Revision;
   Result.IOBus.AttachDevice(FKeyboard);
 
   { Cassette drive }
@@ -311,8 +312,9 @@ begin
     Result.AddMemory(CartRomBlock);
   end;
 
-  { Floppy disk }
-  if Assigned(Configuration.FloppyDiskA) or Assigned(Configuration.FloppyDiskB) then
+  { Floppy disk controller: also present with only a hard disk attached,
+    as its ROM provides INT 13h }
+  if Assigned(Configuration.FdcRom) then
   begin
     FdcRomBlock := TRomMemoryBlock.Create(Result, Length(Configuration.FdcRom), FdcRomAddress);
     FdcRomBlock.LoadBytes(Configuration.FdcRom);
@@ -325,7 +327,7 @@ begin
       Result.FloppyDiskController.InsertDisk(1, Configuration.FloppyDiskB);
   end;
 
-  if Assigned(Configuration.HardDiskMaster) or Assigned(Configuration.HardDiskSlave) then
+  if Assigned(Configuration.HdcRom) then
   begin
     XTIDERomBlock := TRomMemoryBlock.Create(Result, Length(Configuration.HdcRom), XTIDERomAddress);
     XTIDERomBlock.LoadBytes(Configuration.HdcRom);
@@ -423,7 +425,7 @@ begin
 
   // quick check parameters
   ErrorMsg := CheckOptions('h', [
-    'help', 'model:', 'ramsize:', 'contention:', 'keyboard:',
+    'help', 'model:', 'ramsize:', 'contention:', 'revision:',
     'bios-rom:', 'fdc-rom:', 'hdc-rom:',
     'tape:', 'cartridge:',
     'fda:', 'fdb:', 'hdmaster:', 'hdslave:',
@@ -515,7 +517,7 @@ begin
   SetWindowSize(Settings.Window.Width, Settings.Window.Height);
 
   Configuration := BuildConfiguration;
-  BuildKeyboardMap(Configuration.KeyboardLayout);
+  BuildKeyboardMap(Configuration.Revision);
   Computer := BuildMachine(Configuration);
 end;
 
@@ -1062,7 +1064,7 @@ begin
   end;
 end;
 
-procedure TApplication.BuildKeyboardMap(ALayout: TKeyboardLayout);
+procedure TApplication.BuildKeyboardMap(ARevision: TBoardRevision);
 begin
   with FKeyboardMap do
   begin
@@ -1126,8 +1128,8 @@ begin
     Add(keyNumLock, [KEY_NUM_LOCK]);
     Add(keyScrollLock, [KEY_SCROLL_LOCK]);
 
-    case ALayout of
-      kl1991:
+    case ARevision of
+      br1991:
         begin
           Add(keyRightShift, [KEY_RIGHT_SHIFT, KEY_KP_ADD]);
           { РУС/ЛАТ }
@@ -1162,7 +1164,7 @@ begin
           Add(keyPauseBreak, [KEY_PAUSE]);
         end;
 
-      kl1989:
+      br1989:
         begin
           { Both Shift positions send LShift (2Ah) }
           Add(keyRightShift, [KEY_RIGHT_SHIFT]);
@@ -1223,8 +1225,32 @@ begin
 end;
 
 function TApplication.BuildConfiguration: TConfiguration;
+
+  { The ROM file given with --AOption, else ADefault from the rom folder of
+    the current directory or of the executable }
+  function LoadRom(const AOption, ADefault: String): TBytes;
+  var
+    Candidates: array of String;
+    Path: String;
+  begin
+    if HasOption(AOption) then
+      Exit(TFile.ReadAllBytes(GetOptionValue(AOption)));
+
+    Candidates := [
+      ConcatPaths(['rom', ADefault]),
+      ConcatPaths([ExtractFilePath(ParamStr(0)), 'rom', ADefault])
+    ];
+    for Path in Candidates do
+      if SysUtils.FileExists(Path) then
+        Exit(TFile.ReadAllBytes(Path));
+
+    raise Exception.CreateFmt(
+      '%s not found (looked for %s and %s); give it with --%s=<file>',
+      [ADefault, Candidates[0], Candidates[1], AOption]);
+  end;
+
 var
-  FileName: String;
+  HasHardDisk: Boolean;
 begin
   { Defaults }
   Result.OnboardRamSize := 128;
@@ -1238,7 +1264,7 @@ begin
         [GetOptionValue('model')]);
     end;
   Result.RamSize := Result.OnboardRamSize;
-  Result.KeyboardLayout := kl1991;
+  Result.Revision := DefaultBoardRevision;
   Result.Tape := Nil;
   Result.FloppyDiskA := Nil;
   Result.FloppyDiskB := Nil;
@@ -1249,24 +1275,11 @@ begin
     Result.RamSize := EnsureRange(
       StrToIntDef(GetOptionValue('ramsize'), Result.OnboardRamSize), 32, 640);
 
-  if HasOption('keyboard') then
-    case GetOptionValue('keyboard') of
-      '1991': Result.KeyboardLayout := kl1991;
-      '1989': Result.KeyboardLayout := kl1989;
-    else
-      raise Exception.CreateFmt(
-        'Unknown keyboard layout "%s" (expected 1991 or 1989)',
-        [GetOptionValue('keyboard')]);
-    end;
-
-  if HasOption('bios-rom') then
-    Result.BiosRom := TFile.ReadAllBytes(GetOptionValue('bios-rom'));
-
-  if HasOption('fdc-rom') then
-    Result.FdcRom := TFile.ReadAllBytes(GetOptionValue('fdc-rom'));
-
-  if HasOption('hdc-rom') then
-    Result.HdcRom := TFile.ReadAllBytes(GetOptionValue('hdc-rom'));
+  if HasOption('revision') and
+    not TryStrToBoardRevision(GetOptionValue('revision'), Result.Revision) then
+    raise Exception.CreateFmt(
+      'Unknown board revision "%s" (expected 1991 or 1989)',
+      [GetOptionValue('revision')]);
 
   if HasOption('tape') then
     Result.Tape := TFileStream.Create(
@@ -1290,6 +1303,19 @@ begin
   if HasOption('hdslave') then
     Result.HardDiskSlave := TFileStream.Create(
       GetOptionValue('hdslave'), fmOpenReadWrite or fmShareDenyWrite);
+
+  { ROMs: the BIOS of the board revision, and controller ROMs only for the
+    drives attached. Neither BIOS has INT 13h (it is an IRET stub): the FDC
+    ROM installs it, and the XTIDE ROM chains to it for the floppy drives,
+    so a hard disk needs the FDC ROM too. }
+  Result.BiosRom := LoadRom(
+    'bios-rom', 'bios-' + BoardRevisionNames[Result.Revision] + '.rom');
+
+  HasHardDisk := Assigned(Result.HardDiskMaster) or Assigned(Result.HardDiskSlave);
+  if HasHardDisk or Assigned(Result.FloppyDiskA) or Assigned(Result.FloppyDiskB) then
+    Result.FdcRom := LoadRom('fdc-rom', 'fdc-b504.rom');
+  if HasHardDisk then
+    Result.HdcRom := LoadRom('hdc-rom', 'hdc-xtide.rom');
 end;
 
 function TApplication.InterruptHook(ASender: TObject; ANumber: Byte): Boolean;
@@ -1413,35 +1439,41 @@ begin
   writeln;
   writeln('Usage: ', ExeName, ' [options]');
   writeln;
-  writeln('NOTE: A system BIOS ROM is required for a minimally functioning system.');
+  writeln('NOTE: The BIOS and controller ROMs are not included. Put them in rom/');
+  writeln('      under their default names, or give their paths below.');
   writeln;
   writeln('Hardware Configuration:');
-  writeln('  --model=<128|512>        Board revision: 128 or 512 KB on-board RAM,');
+  writeln('  --model=<128|512>        128 or 512 KB on-board RAM,');
   writeln('                           shared with video (default: 128)');
   writeln('  --ramsize=<size>         Set RAM size in KB (32-640, default: on-board');
   writeln('                           size); RAM beyond on-board is an expansion');
   writeln('                           card, not slowed down by video');
   writeln('  --contention=<n>         CPU T-states lost per access to on-board RAM');
   writeln('                           (0 disables, default: ' + FloatToStr(DefaultContentionTStates) + ')');
-  writeln('  --bios-rom=<file>        Load BIOS ROM file (required for boot)');
-  writeln('  --keyboard=<1991|1989>   Keyboard layout of the BIOS revision (default: 1991)');
-  writeln('  --fdc-rom=<file>         Load FDC (Floppy Disk Controller) ROM');
-  writeln('  --hdc-rom=<file>         Load HDC (Hard Disk Controller) ROM');
+  writeln('  --bios-rom=<file>        Load BIOS ROM file (default: rom/bios-<revision>.rom)');
+  writeln('  --revision=<1991|1989>   Board and BIOS revision: keyboard layout and');
+  writeln('                           palette PROM (default: 1991)');
+  writeln('  --fdc-rom=<file>         Load FDC (Floppy Disk Controller) ROM, used with');
+  writeln('                           any disk attached (default: rom/fdc-b504.rom)');
+  writeln('  --hdc-rom=<file>         Load HDC (Hard Disk Controller) ROM, used with');
+  writeln('                           a hard disk attached (default: rom/hdc-xtide.rom)');
+  writeln('                           ROMs are looked up in rom/ of the current');
+  writeln('                           directory, then next to the executable');
   writeln;
   writeln('Storage Devices:');
   writeln('  --cartridge=<file>       Load cartridge ROM image');
   writeln('  --fda=<file>             Mount floppy disk image as drive A:');
   writeln('                           (supports 360KB and 720KB formats)');
-  writeln('                           (requires --fdc-rom for controller)');
   writeln('  --fdb=<file>             Mount floppy disk image as drive B:');
   writeln('                           (supports 360KB and 720KB formats)');
-  writeln('                           (requires --fdc-rom for controller)');
   writeln('  --hdmaster=<file>        Mount hard disk image as master drive');
   writeln('                           (CHS geometry: 16 heads, 63 sectors/track)');
-  writeln('                           (requires --hdc-rom for controller)');
+  writeln('                           (loads the HDC ROM and the FDC ROM, which');
+  writeln('                           provides INT 13h)');
   writeln('  --hdslave=<file>         Mount hard disk image as slave drive');
   writeln('                           (CHS geometry: 16 heads, 63 sectors/track)');
-  writeln('                           (requires --hdc-rom for controller)');
+  writeln('                           (loads the HDC ROM and the FDC ROM, which');
+  writeln('                           provides INT 13h)');
   writeln('  --tape=<file>            Load cassette tape file (PCM WAV format)');
   writeln;
   writeln('Display Options:');
