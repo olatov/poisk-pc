@@ -132,9 +132,9 @@
         <UnitName Value="Poisk"/>
       </Unit>
       <Unit>
-        <Filename Value="buffers.pas"/>
+        <Filename Value="speakersound.pas"/>
         <IsPartOfProject Value="True"/>
-        <UnitName Value="Buffers"/>
+        <UnitName Value="SpeakerSound"/>
       </Unit>
       <Unit>
         <Filename Value="debugger.pas"/>

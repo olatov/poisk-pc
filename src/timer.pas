@@ -71,8 +71,6 @@ type
         property ReloadValue: Word read FReloadValue write SetReloadValue;
         procedure Tick;
         procedure WriteReloadValue(AValue: Byte);
-        procedure WriteHiByte(AValue: Byte);
-        procedure WriteLoByte(AValue: Byte);
         function ReadValue: Byte;
         procedure WriteLatch;
         procedure Reset;
@@ -112,7 +110,6 @@ type
     FActualFrequency: Integer;
     FTickAccumulator: Integer;
     FSpeaker: TSpeaker;
-    FSpeakerGate: Boolean;
     function GetOutput(AChannel: Integer): Boolean;
     function GetSpeakerOutput: Boolean;
     function GetTapeOut: Boolean;
@@ -160,7 +157,7 @@ end;
 
 function TPit8253.GetSpeakerOutput: Boolean;
 begin
-
+  Result := Speaker.Output;
 end;
 
 function TPit8253.GetTapeOut: Boolean;
@@ -252,10 +249,8 @@ begin
     end;
   end;
 
-  if (FChannels[2].InternalDivisor > 64) then
-    Speaker.GateInputs[2] := FChannels[2].Output
-  else
-    Speaker.GateInputs[2] := True;
+  { Ultrasonic tones need no special case: the sound output filters them }
+  Speaker.GateInputs[2] := FChannels[2].Output;
 end;
 
 procedure TPit8253.Reset;
@@ -342,8 +337,10 @@ procedure TPit8253.TChannel.SetOperatingMode(AValue: TOperatingMode);
 begin
   FOperatingMode := AValue;
   Output := FOperatingMode <> omInterruptOnTerminalCount;
+  { A control word stops the count until a new count is written }
   State := specialize IfThen<TState>(
     AccessMode = amHiByte, csWaitingHiByte, csWaitingLoByte);
+  AccessState := asLoByte;
 end;
 
 procedure TPit8253.TChannel.SetGate(AValue: Boolean);
@@ -351,8 +348,12 @@ begin
   if FGate = AValue then Exit;
   FGate := AValue;
 
+  { Modes 2 and 3: gate low forces OUT high and stops counting; gate rising
+    restarts the count. Speaker bit-banging through port 61h bit 1 relies on
+    OUT2 resting high while bit 0 holds the gate low. }
   case OperatingMode of
-    omRateGenerator, omRateGeneratorDuplicate:
+    omRateGenerator, omRateGeneratorDuplicate,
+    omSquareWaveGenerator, omSquareWaveGeneratorDuplicate:
       case AValue of
         True: Value := InternalDivisor;
         False: Output := True;
@@ -424,68 +425,73 @@ begin
 end;
 
 procedure TPit8253.TChannel.WriteReloadValue(AValue: Byte);
+var
+  Counting: Boolean;
 begin
-  case State of
-    csWaitingLoByte: WriteLoByte(AValue);
-    csWaitingHiByte: WriteHiByte(AValue);
-    csCounting:
-      case AccessMode of
-        amLatch: raise Exception.Create('Invalid access mode');
-        amLoByte, amLoByteHiByte: WriteLoByte(AValue);
-        amHiByte: WriteHiByte(AValue);
+  { A count can only follow a control word }
+  if (State = csUninitialized) or (AccessMode = amLatch) then Exit;
+
+  { Byte sequence. A single-byte access mode clears the other byte. }
+  case AccessMode of
+    amLoByte: NewReloadValue := AValue;
+    amHiByte: NewReloadValue := AValue shl 8;
+    amLoByteHiByte:
+      if AccessState = asLoByte then
+      begin
+        NewReloadValue := (NewReloadValue and $FF00) or AValue;
+        AccessState := asHiByte;
+        { Modes 0 and 4: the first byte stops the count (mode 0 also
+          drops OUT); other modes count on until the count is complete }
+        case OperatingMode of
+          omInterruptOnTerminalCount:
+            begin
+              Output := False;
+              if State = csCounting then State := csWaitingHiByte;
+            end;
+          omSoftwareTriggeredStrobe:
+            if State = csCounting then State := csWaitingHiByte;
+        end;
+        Exit;
+      end else
+      begin
+        NewReloadValue := (NewReloadValue and $00FF) or (AValue shl 8);
+        AccessState := asLoByte;
       end;
   end;
 
-  case State of
-    csValueSet:
-      case OperatingMode of
-        omInterruptOnTerminalCount,
-        omRateGenerator,
-        omRateGeneratorDuplicate:
-          begin
-            ReloadValue := NewReloadValue;
-            Value := InternalDivisor;
-            State := csCounting;
-          end;
+  { Count complete }
+  Counting := State = csCounting;
+  ReloadValue := NewReloadValue;
 
-        omHardwareReTriggerableOneShot,
-        omHardwareTriggeredStrobe:
-          begin
-            ReloadValue := NewReloadValue;
-            Value := InternalDivisor;
-            State := csWaitingGateHigh;
-          end;
+  case OperatingMode of
+    omInterruptOnTerminalCount, omSoftwareTriggeredStrobe:
+      begin
+        { Loaded on the next clock, restarting any count in progress }
+        Value := InternalDivisor;
+        State := csCounting;
+      end;
 
-        omSquareWaveGenerator, omSquareWaveGeneratorDuplicate:
-          begin
-            ReloadValue := NewReloadValue;
-            State := csCounting;
-            {$IfDef TimerDebug}
-              Writeln('New reload value: ', ReloadValue);
-            {$endif}
-          end;
+    omRateGenerator, omRateGeneratorDuplicate,
+    omSquareWaveGenerator, omSquareWaveGeneratorDuplicate:
+      { After a control word the count is loaded on the next clock. While
+        counting, a new count takes effect at the next reload, so a
+        program rewriting the count keeps the waveform running smoothly. }
+      if not Counting then
+      begin
+        Value := InternalDivisor;
+        State := csCounting;
+      end;
+
+    omHardwareReTriggerableOneShot, omHardwareTriggeredStrobe:
+      begin
+        Value := InternalDivisor;
+        State := csWaitingGateHigh;
       end;
   end;
-end;
 
-procedure TPit8253.TChannel.WriteHiByte(AValue: Byte);
-begin
-  Assert(State in [csWaitingLoByte, csWaitingHiByte]);
-  Assert(AccessMode in [amHiByte, amLoByteHiByte]);
-
-  NewReloadValue := Lo(NewReloadValue) or (AValue shl 8);
-  State := csValueSet;
-end;
-
-procedure TPit8253.TChannel.WriteLoByte(AValue: Byte);
-begin
-  Assert(State in [csWaitingLoByte, csCounting]);
-  Assert(AccessMode in [amLoByte, amLoByteHiByte]);
-
-  NewReloadValue := (Hi(NewReloadValue) shl 8) or AValue;
-  State := specialize IfThen<TState>(
-    AccessMode = amLoByteHiByte,
-    csWaitingHiByte, csValueSet)
+  {$IfDef TimerDebug}
+    Writeln('Channel ', Id, ' new reload value: ', ReloadValue);
+  {$endif}
 end;
 
 function TPit8253.TChannel.ReadValue: Byte;

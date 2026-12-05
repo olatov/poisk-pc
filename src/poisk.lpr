@@ -19,14 +19,11 @@ uses
   RayLib, RayMath,
   Cpu8088, Memory, IO, Machine, VideoController,
   Interrupts, Hardware, Keyboard, Dump, Timer, AppSettings, Cassette,
-  FloppyDiskController, Buffers, Debugger, XTIDEController;
+  FloppyDiskController, SpeakerSound, Debugger, XTIDEController;
 
 const
   Version = '0.9';
   FPS = 50;
-
-  SpeakerSampleRate = 44100;
-  SpeakerSamplesPerFrame = SpeakerSampleRate div FPS;
 
   DBG = False;
 
@@ -42,6 +39,30 @@ const
   DiskSectorSize = 512;
 
 type
+
+  { TSoundTrace: --sound-trace diagnostics. Logs every write to the PIT
+    channel 2 and speaker ports with its machine tick, and the sound
+    pipeline's underruns and overruns. }
+
+  TSoundTrace = class(TComponent, IIOBusDevice)
+  private
+    FIOBus: IIOBus;
+    FMachine: TMachine;
+    FLog: TStream;
+    FLastUnderruns, FLastOverruns: LongWord;
+    procedure Line(const AText: String);
+  public
+    constructor Create(AOwner: TComponent; AMachine: TMachine;
+      const AFileName: String); reintroduce;
+    destructor Destroy; override;
+    procedure EndFrame(ASound: TSpeakerSound);
+    function GetIOBus: IIOBus;
+    procedure SetIOBus(AValue: IIOBus);
+    procedure WriteIOByte(AAddress: Word; AData: Byte);
+    function ReadIOByte(AAddress: Word): Byte;
+    function OnIORead(ADevice: IIOBusDevice; AAddress: Word; out AData: Byte): Boolean;
+    procedure OnIOWrite(Sender: IIOBusDevice; AAddress: Word; AData: Byte);
+  end;
 
   { TApplication }
 
@@ -60,7 +81,6 @@ type
     FFont: TFont;
     FGfxShader: TShader;
     FPaused: Boolean;
-    FSpeakerStream: TAudioStream;
     property Debugger: TWebDebugger read FDebugger write SetDebugger;
     procedure DumpMemory(AFileName: String; AMemoryBus: IMemoryBus;
       AAddress: TPhysicalAddress; ALength: Integer);
@@ -89,7 +109,6 @@ type
         HardDiskMaster, HardDiskSlave: TStream;
       end;
   public
-    FAudioBuffer: TRingBuffer;
     FTarget: TRenderTexture;
     FFrame: array[TVideoRows] of TScanLine;
     FFrameTexture: TTexture2D;
@@ -104,11 +123,13 @@ type
     FTapeStream: TStream;
     FFloppyDiskStreams: specialize TArray<TStream>;
     FComputer: TMachine;
-    FLastAudioSampleTime: Double;
+    FSound: TSpeakerSound;
+    FSoundTracePrefix: String;
+    FSpeakerCutoff: Integer;
+    FSoundTrace: TSoundTrace;
     FOsdTextItems: TOsdTextList;
     property Font: TFont read FFont write FFont;
     property GfxShader: TShader read FGfxShader write FGfxShader;
-    property SpeakerAudioStream: TAudioStream read FSpeakerStream write FSpeakerStream;
     property Computer: TMachine read FComputer write FComputer;
     property Paused: Boolean read FPaused write SetPaused;
     procedure RenderDisplay(AVideo: TVideoController);
@@ -134,9 +155,78 @@ type
     procedure WriteHelp; virtual;
   end;
 
-  procedure AudioCallback(Buffer: Pointer; Frames: LongWord); cdecl; forward;
-
 {$R poisk.rc}
+
+{ TSoundTrace }
+
+constructor TSoundTrace.Create(AOwner: TComponent; AMachine: TMachine;
+  const AFileName: String);
+begin
+  inherited Create(AOwner);
+  FMachine := AMachine;
+  FLog := TBufferedFileStream.Create(AFileName, fmCreate);
+  Line('tick CS:IP port <- value (ports 42h, 43h, 61h); machine clock '
+    + IntToStr(FMachine.ClockSpeed) + ' Hz');
+end;
+
+destructor TSoundTrace.Destroy;
+begin
+  FreeAndNil(FLog);
+  inherited Destroy;
+end;
+
+procedure TSoundTrace.Line(const AText: String);
+var
+  S: String;
+begin
+  S := AText + LineEnding;
+  FLog.WriteBuffer(S[1], Length(S));
+end;
+
+procedure TSoundTrace.EndFrame(ASound: TSpeakerSound);
+begin
+  if (ASound.Underruns = FLastUnderruns) and (ASound.Overruns = FLastOverruns) then Exit;
+  FLastUnderruns := ASound.Underruns;
+  FLastOverruns := ASound.Overruns;
+  Line(Format('%d sound: underruns %d, overruns %d, latency %.0f ms, rate %.4f',
+    [FMachine.Ticks, ASound.Underruns, ASound.Overruns, ASound.LatencyMs, ASound.Ratio]));
+end;
+
+function TSoundTrace.GetIOBus: IIOBus;
+begin
+  Result := FIOBus;
+end;
+
+procedure TSoundTrace.SetIOBus(AValue: IIOBus);
+begin
+  FIOBus := AValue;
+end;
+
+procedure TSoundTrace.WriteIOByte(AAddress: Word; AData: Byte);
+begin
+end;
+
+function TSoundTrace.ReadIOByte(AAddress: Word): Byte;
+begin
+  Result := 0;
+end;
+
+function TSoundTrace.OnIORead(ADevice: IIOBusDevice; AAddress: Word;
+  out AData: Byte): Boolean;
+begin
+  AData := 0;
+  Result := False;
+end;
+
+procedure TSoundTrace.OnIOWrite(Sender: IIOBusDevice; AAddress: Word; AData: Byte);
+begin
+  case AAddress of
+    $42, $43, $61:
+      Line(Format('%d %.4x:%.4x %.2x <- %.2x', [FMachine.Ticks,
+        Integer(FMachine.Cpu.Registers.CS), Integer(FMachine.Cpu.Registers.IP),
+        Integer(AAddress), Integer(AData)]));
+  end;
+end;
 
 { TApplication }
 
@@ -337,7 +427,8 @@ begin
     'bios-rom:', 'fdc-rom:', 'hdc-rom:',
     'tape:', 'cartridge:',
     'fda:', 'fdb:', 'hdmaster:', 'hdslave:',
-    'turbo', 'window:', 'aspect', 'grayscale', 'no-texture-filter', 'no-scanlines'
+    'turbo', 'window:', 'aspect', 'grayscale', 'no-texture-filter', 'no-scanlines',
+    'sound-trace:', 'speaker-cutoff:'
   ]);
   if ErrorMsg <> '' then begin
     ShowException(Exception.Create(ErrorMsg));
@@ -354,8 +445,6 @@ begin
 
   FOsdTextItems := TOsdTextList.Create;
   PrintOsd(Format('POISK v%s', [Version]));
-
-  FAudioBuffer := TRingBuffer.Create(Self, (SpeakerSampleRate div 4) - 1);
 
   InitAudioDevice;
 
@@ -389,6 +478,9 @@ begin
   FKeyboardMap := TKeyboardMap.Create;
 
   Settings.Machine.Turbo := HasOption('turbo');
+  FSoundTracePrefix := GetOptionValue('sound-trace');
+  FSpeakerCutoff := StrToIntDef(GetOptionValue('speaker-cutoff'),
+    TSpeakerSound.DefaultSpeakerCutoff);
   if HasOption('contention') then
     Settings.Machine.ContentionTStates := EnsureRange(
       StrToFloatDef(GetOptionValue('contention'),
@@ -506,15 +598,8 @@ procedure TApplication.RunMachine;
     if IsKeyPressed(KEY_M) then
     begin
       Settings.Audio.Mute := not Settings.Audio.Mute;
-      if Settings.Audio.Mute then
-      begin
-        PauseAudioStream(SpeakerAudioStream);
-        PrintOsd('Sound off');
-      end else
-      begin
-        ResumeAudioStream(SpeakerAudioStream);
-        PrintOsd('Sound on');
-      end;
+      FSound.Muted := Settings.Audio.Mute;
+      PrintOsd(IfThen(Settings.Audio.Mute, 'Sound off', 'Sound on'));
     end;
   end;
 
@@ -528,7 +613,7 @@ const
     0-bit. 400K gives a ~1 ms timeout, close to a real 5 MHz Poisk. }
   TapeCpuSpeed = 400000;
 var
-  LinesLoc, I, Underruns, CyclesPerSpeakerSample: Integer;
+  LinesLoc, I: Integer;
   LinesCount: Single = 400.0;
   PrevTicks: QWord = 0;
   ScanlinesEnabled, CyclesPerFrame: Integer;
@@ -538,7 +623,7 @@ var
   FrameCpuSpeed, WaitStates, WaitRemainder, WaitAccumulator: Integer;
   ContentionTicks: Integer;
   ContentionActive: Boolean;
-  VirtualTime, TimePerCycle, BaseTimePerSpeakerSample, TimePerSpeakerSample: Double;
+  FrameComplete, TapeAudio: Boolean;
 
   procedure UpdateOsd;
   var
@@ -552,26 +637,8 @@ var
     end;
   end;
 
-  procedure UpdateAudio;
-  begin
-    case Computer.CassetteDrive.State of
-      csPlaying:
-        FAudioBuffer.Write(IfThen(Computer.CassetteDrive.TapeIn, 63));
-
-      csRecording:
-        FAudioBuffer.Write(IfThen(Computer.CassetteDrive.TapeOut, 63));
-    else
-      FAudioBuffer.Write(IfThen(Computer.Timer.Speaker.Output, 0, 255));
-    end;
-  end;
-
 begin
   if Terminated then Exit;
-
-  VirtualTime := 0;
-  TimePerCycle := 1 / Settings.Machine.ClockSpeed;
-  TimePerSpeakerSample := 1 / SpeakerSampleRate * 0.9;
-  BaseTimePerSpeakerSample := TimePerSpeakerSample;
 
   Computer.Cpu.InterruptHook := @InterruptHook;
   if FDebug then Computer.Cpu.OnAfterInstruction := @OnAfterInstruction;
@@ -596,15 +663,18 @@ begin
 
   SetWindowTitle(PChar(Title));
 
-  { Audio stream }
-  SetAudioStreamBufferSizeDefault(SpeakerSamplesPerFrame);
-  SpeakerAudioStream := LoadAudioStream(SpeakerSampleRate, 8, 1);
-  SetAudioStreamCallback(SpeakerAudioStream, @AudioCallback);
-
+  { Sound }
   SetMasterVolume(Settings.Audio.Volume);
+  FSound := TSpeakerSound.Create(Settings.Machine.ClockSpeed, FPS, FSpeakerCutoff);
+  FSound.Muted := Settings.Audio.Mute;
+  FSound.Open;
 
-  PlayAudioStream(SpeakerAudioStream);
-  if Settings.Audio.Mute then PauseAudioStream(SpeakerAudioStream);
+  if FSoundTracePrefix <> '' then
+  begin
+    FSound.StartCapture(FSoundTracePrefix + '.wav');
+    FSoundTrace := TSoundTrace.Create(Self, Computer, FSoundTracePrefix + '.log');
+    Computer.IOBus.AttachDevice(FSoundTrace);
+  end;
 
   CyclesPerFrame := Settings.Machine.ClockSpeed div FPS;
 
@@ -621,8 +691,6 @@ begin
     Sleep(200);
     Raylib.ToggleFullscreen;
   end;
-
-  CyclesPerSpeakerSample := (CyclesPerFrame div SpeakerSamplesPerFrame);
 
   WaitAccumulator := 0;
 
@@ -665,6 +733,10 @@ begin
         ])));
     end;
 
+    { Tape signal replaces the speaker while the tape runs, as on a deck
+      monitor, at a quarter of the level }
+    TapeAudio := Computer.CassetteDrive.State in [csPlaying, csRecording];
+
     if Computer.CassetteDrive.State in [csPlaying, csRecording] then
       FrameCpuSpeed := Min(TapeCpuSpeed, Settings.Machine.ClockSpeed)
     else if Settings.Machine.Turbo then
@@ -681,12 +753,12 @@ begin
     ContentionActive := FrameCpuSpeed = Settings.Machine.CpuSpeed;
     if WaitAccumulator >= FrameCpuSpeed then WaitAccumulator := 0;
 
+    FrameComplete := False;
     try
       for I := 0 to CyclesPerFrame - 1 do
       begin
         if Paused or (Computer.ExecutionMode <> emNormal) then Break;
 
-        VirtualTime := VirtualTime + TimePerCycle;
         Computer.Tick;
         if Computer.Cpu.WaitStates <= 0 then
         begin
@@ -703,16 +775,19 @@ begin
             Computer.Cpu.WaitStates := WaitStates + ContentionTicks;
         end;
 
-        if (VirtualTime - FLastAudioSampleTime) >= TimePerSpeakerSample then
-        begin
-          UpdateAudio;
-          FLastAudioSampleTime := VirtualTime;
-        end;
+        if not TapeAudio then
+          FSound.Tick(IfThen(Computer.Timer.Speaker.Output, TSpeakerSound.MaxLevel, 0))
+        else if Computer.CassetteDrive.State = csPlaying then
+          FSound.Tick(IfThen(Computer.CassetteDrive.TapeIn, TSpeakerSound.MaxLevel div 4, 0))
+        else
+          FSound.Tick(IfThen(Computer.CassetteDrive.TapeOut, TSpeakerSound.MaxLevel div 4, 0));
 
         if (Computer.CassetteDrive.State in [csPlaying, csRecording]) and
             ((Computer.Cpu.Ticks mod CyclesPerCassetteSample) = 0) then
           { Time to update the state of tape }
           Computer.CassetteDrive.Tick(TapeDelta);
+
+        if I = CyclesPerFrame - 1 then FrameComplete := True;
       end;
 
     except
@@ -723,6 +798,9 @@ begin
           Break;
         end;
     end;
+
+    FSound.EndFrame(FrameComplete);
+    if Assigned(FSoundTrace) then FSoundTrace.EndFrame(FSound);
 
     BeginTextureMode(FTarget);
       RenderDisplay(Computer.Video);
@@ -765,7 +843,8 @@ begin
 
       {
       DrawTextEx(Font,
-        PChar(Format('Audio buf: %.0f', [FAudioBuffer.FilledPercentage * 100])),
+        PChar(Format('Audio: %.0f ms, rate %.4f, underruns %d',
+          [FSound.LatencyMs, FSound.Ratio, FSound.Underruns])),
         Vector2Create(500, 0),
         24, 0, YELLOW);
       }
@@ -781,8 +860,6 @@ begin
     Settings.Window.Height := GetScreenHeight;
   end;
 
-  SetAudioStreamCallback(SpeakerAudioStream, Nil);
-
   UnloadShader(GfxShader);
   UnloadRenderTexture(FTarget);
   UnloadTexture(FFrameTexture);
@@ -790,7 +867,11 @@ begin
 
   CloseWindow;
 
-  UnloadAudioStream(SpeakerAudioStream);
+  FSound.Close;
+  if Assigned(FSoundTrace) then
+    FSoundTrace.Line(Format('end: underruns %d, overruns %d, latency %.0f ms, rate %.4f',
+      [FSound.Underruns, FSound.Overruns, FSound.LatencyMs, FSound.Ratio]));
+  FreeAndNil(FSound);
   CloseAudioDevice;
 end;
 
@@ -1373,6 +1454,11 @@ begin
   writeln;
   writeln('Performance:');
   writeln('  --turbo                  Enable turbo mode (higher CPU speed)');
+  writeln('  --speaker-cutoff=<Hz>    Speaker model low cutoff (default: 600). A small');
+  writeln('                           speaker cannot reproduce bass; lower values keep');
+  writeln('                           more of it, 20 is flat');
+  writeln('  --sound-trace=<prefix>   Diagnostics: write the speaker sound to <prefix>.wav');
+  writeln('                           and speaker port writes to <prefix>.log');
   writeln;
   writeln('Help:');
   writeln('  -h, --help               Show this help message');
@@ -1386,15 +1472,6 @@ end;
 
 var
   Application: TApplication;
-
-procedure AudioCallback(Buffer: Pointer; Frames: LongWord); cdecl;
-var
-  I: Integer;
-  OutBuf: PByte absolute Buffer;
-begin
-  for I := 0 to Frames - 1 do
-    OutBuf[I] := Application.FAudioBuffer.Read(127);;
-end;
 
 begin
   SetExceptionMask(GetExceptionMask + [exInvalidOp, exOverflow, exZeroDivide]);
