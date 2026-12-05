@@ -574,7 +574,7 @@ begin
   BaseTimePerSpeakerSample := TimePerSpeakerSample;
 
   Computer.Cpu.InterruptHook := @InterruptHook;
-  Computer.Cpu.OnAfterInstruction := @OnAfterInstruction;
+  if FDebug then Computer.Cpu.OnAfterInstruction := @OnAfterInstruction;
   Computer.Cpu.OnBeforeExecution := @OnBeforeExecution;
 
   if Assigned(Debugger) then
@@ -1289,10 +1289,7 @@ var
   Frame: TDumpFrame;
   Cpu: TCpu8088 absolute ASender;
 begin
-  //if (AInstruction.CS = $70) then FDebug := True;
-
-  if (FDebug) then
-    WriteLn(Format('%.4x:%.4x | %s ',
+  WriteLn(Format('%.4x:%.4x | %s ',
     [
       AInstruction.CS, AInstruction.IP,
       TCpu8088(ASender).DumpCurrentInstruction
