@@ -108,7 +108,7 @@ procedure TPic8259.Tick;
 var
   Irq: Integer;
 begin
-  if Isr <> 0 then Exit;  { Already serving an interrupt }
+  if (Irr = 0) or (Isr <> 0) then Exit;  { No interrupt pending, or already serving an interrupt }
 
   { Find the highest priority interrupt needs serving }
   for Irq := 0 to InputCount - 1 do
