@@ -17,6 +17,7 @@ const
   CGARed = $FF0000AA;
   CGAMagenta = $FFAA00AA;
   CGABrown = $FF00AAAA; { Poisk has no "Brown correction" on the RGB output, assume Yellow }
+  CGABrownCorrected = $FF0055AA; { What a CGA monitor shows for it }
   CGALightGray = $FFAAAAAA;
   CGADarkGray = $FF555555;
   CGABrightBlue = $FFFF5555;
@@ -34,6 +35,14 @@ type
   TScanLine = array[0..High(TVideoCols)] of TColor;
   TCGARegisters = array[0..$11] of Byte;
 
+  { The monitor the RGBI output is connected to }
+  TDisplayType = (
+    dtRGBI,       { TTL RGBI monitor without brown correction: dark yellow }
+    dtRGB,        { TV via SCART: intensity not connected, colours at full level }
+    dtCGA,        { CGA monitor: dark yellow shown as brown }
+    dtComposite   { Composite VIDEO output: gray levels }
+  );
+
 const
   CGAColors: array[0..15] of TColor = (
     CGABlack, CGABlue, CGAGreen, CGACyan,
@@ -42,21 +51,47 @@ const
     CGABrightRed, CGABrightMagenta, CGABrightYellow, CGAWhite
   );
 
-  RGBIColors: array[0..15] of TColor = (
-    CGABlack, CGARed, CGAGreen, CGABrown,
-    CGABlue, CGAMagenta, CGACyan, CGALightGray,
-    CGADarkGray, CGABrightRed, CGABrightGreen, CGABrightYellow,
-    CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
+  { RGBI index (bit 0 R, 1 G, 2 B, 3 I) to colour, for each display type }
+  DisplayColors: array[TDisplayType] of array[0..15] of TColor = (
+    { dtRGBI }
+    (
+      CGABlack, CGARed, CGAGreen, CGABrown,
+      CGABlue, CGAMagenta, CGACyan, CGALightGray,
+      CGADarkGray, CGABrightRed, CGABrightGreen, CGABrightYellow,
+      CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
+    ),
+    { dtRGB: I ignored, so 8-15 repeat 0-7 }
+    (
+      $EF000000, $FF0000EF, $EF00FF00, $EF00EFEF,
+      $EFEF0000, $EFEF00EF, $EFEFEF00, $EFEFFEFF,
+      $EF000000, $FF0000EF, $EF00FF00, $EF00EFEF,
+      $EFEF0000, $EFEF00EF, $EFEFEF00, $EFEFFEFF
+    ),
+    { dtCGA: the monitor halves green for dark yellow }
+    (
+      CGABlack, CGARed, CGAGreen, CGABrownCorrected,
+      CGABlue, CGAMagenta, CGACyan, CGALightGray,
+      CGADarkGray, CGABrightRed, CGABrightGreen, CGABrightYellow,
+      CGABrightBlue, CGABrightMagenta, CGABrightCyan, CGAWhite
+    ),
+    { dtComposite: VIDEO output levels of the rev. 1991 board (D82/VT2
+      resistor-diode mixer), simulated from the schematic. Blue weighs as much
+      as green (equal 3.6K pull-ups), red about half; intensity only brightens
+      colours that are on, so dark gray is black. See docs/mainboard.md. }
+    (
+      $FF000000, $FF2E2E2E, $FF545454, $FF787878, $FF545454, $FF787878, $FF999999, $FFB8B8B8,
+      $FF000000, $FF545454, $FF757575, $FFB3B3B3, $FF757575, $FFB3B3B3, $FFCCCCCC, $FFFFFFFF
+    )
   );
 
-  { Composite VIDEO output levels of the rev. 1991 board (D82/VT2 resistor-diode
-    mixer), simulated from the schematic. Blue weighs as much as green (equal 3.6K
-    pull-ups), red about half; intensity only brightens colours that are on, so
-    dark gray is black. See docs/mainboard.md. }
-  RGBIGrayLevels: array[0..15] of TColor = (
-    $FF000000, $FF2E2E2E, $FF545454, $FF787878, $FF545454, $FF787878, $FF999999, $FFB8B8B8,
-    $FF000000, $FF545454, $FF757575, $FFB3B3B3, $FF757575, $FFB3B3B3, $FFCCCCCC, $FFFFFFFF
+  DisplayTypeNames: array[TDisplayType] of String = (
+    'rgbi', 'rgb', 'cga', 'composite'
   );
+  DisplayTypeTitles: array[TDisplayType] of String = (
+    'RGBI', 'RGB (no intensity)', 'CGA', 'Composite'
+  );
+
+function TryStrToDisplayType(const S: String; out AType: TDisplayType): Boolean;
 
 type
   TPalette = array[0..3] of TColor;
@@ -127,7 +162,7 @@ type
     FIOBus: IIOBus;
     FMemoryBus: IMemoryBus;
     FNmiTrigger: INmiTrigger;
-    FGrayscale: Boolean;
+    FDisplayType: TDisplayType;
     FRevision: TBoardRevision;
     FFrameTicks, FLineTicks: QWord;
     FLineDuration, FVertRetraceDuration, FHorizRetraceDuration: QWord;
@@ -135,7 +170,7 @@ type
       latched for it }
     FPalettes: array[Byte] of TPalette;
     procedure UpdatePalettes;
-    procedure SetGrayscale(AValue: Boolean);
+    procedure SetDisplayType(AValue: TDisplayType);
     procedure SetRevision(AValue: TBoardRevision);
     function GetCurrentPalette: TPalette;
     function GetBackgroundColor: TColor;
@@ -145,8 +180,7 @@ type
     property SelectedRegister: Byte read FSelectedRegister write SetSelectedRegister;
   public
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
-    { Show the composite VIDEO output levels instead of RGBI colours }
-    property Grayscale: Boolean read FGrayscale write SetGrayscale;
+    property DisplayType: TDisplayType read FDisplayType write SetDisplayType;
     { Selects the U50 palette PROM of the board revision }
     property Revision: TBoardRevision read FRevision write SetRevision;
     procedure RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
@@ -182,6 +216,19 @@ type
 implementation
 
 {$I U50PROM.inc}
+
+function TryStrToDisplayType(const S: String; out AType: TDisplayType): Boolean;
+var
+  T: TDisplayType;
+begin
+  for T := Low(TDisplayType) to High(TDisplayType) do
+    if SameText(S, DisplayTypeNames[T]) then
+    begin
+      AType := T;
+      Exit(True);
+    end;
+  Result := False;
+end;
 
 { TVideoController }
 
@@ -330,18 +377,15 @@ begin
           Index := (not U50_PROM_Rev1991[ByteIndex]) and $0F;
       end;
 
-      if Grayscale then
-        FPalettes[P68][I] := RGBIGrayLevels[Index]
-      else
-        FPalettes[P68][I] := RGBIColors[Index];
+      FPalettes[P68][I] := DisplayColors[FDisplayType][Index];
     end;
   end;
 end;
 
-procedure TVideoController.SetGrayscale(AValue: Boolean);
+procedure TVideoController.SetDisplayType(AValue: TDisplayType);
 begin
-  if FGrayscale = AValue then Exit;
-  FGrayscale := AValue;
+  if FDisplayType = AValue then Exit;
+  FDisplayType := AValue;
   UpdatePalettes;
 end;
 
