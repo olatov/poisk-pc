@@ -342,7 +342,7 @@ begin
           csIncomplete: Status := 'Error: Incomplete';
         end;
 
-        Writeln(Format('- %s: type 0x%.x; %d bytes [%s]',
+        Writeln(Format('- %s: type $%.2x; %d bytes [%s]',
           [Trim(OutFile.Name), OutFile.FileType, OutFile.Size, Status]));
       end;
 

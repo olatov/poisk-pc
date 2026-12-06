@@ -1001,7 +1001,7 @@ begin
   SectorCount := Computer.Cpu.Registers.AL;
 
   if Verbose then
-    Write(Format('[%.4x:%.4x] INT 0x13 (AH=0x%.X): ', [
+    Write(Format('[%.4x:%.4x] INT $13 (AH=$%.2X): ', [
       Computer.Cpu.Registers.CS,
       Computer.Cpu.Registers.IP,
       Computer.Cpu.Registers.AH
@@ -1014,7 +1014,7 @@ begin
         if Verbose then
           Write(
             Format(
-              'Drive 0x%x: READ %d sector(s) from ' +
+              'Drive $%.2x: READ %d sector(s) from ' +
               'CHS %d:%d:%d, load to %.4x:%.4x',
             [
               DriveNumber, SectorCount, Cylinder, Head, Sector,
@@ -1028,7 +1028,7 @@ begin
         if Verbose then
           Write(
             Format(
-              'Drive 0x%x: WRITE %d sector(s) to ' +
+              'Drive $%.2x: WRITE %d sector(s) to ' +
               'CHS %d:%d:%d, load from %.4x:%.4x',
             [
               DriveNumber, SectorCount, Cylinder, Head, Sector,
