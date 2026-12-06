@@ -33,7 +33,6 @@ type
   TVideoCols = 0..639;
   TVideoRows = 0..199;
   TScanLine = array[0..High(TVideoCols)] of TColor;
-  TCGARegisters = array[0..$11] of Byte;
 
   { The monitor the RGBI output is connected to }
   TDisplayType = (
@@ -152,11 +151,7 @@ type
     { Port 68h as it was when the beam started each visible row, so that
       palette and background changes in the middle of a frame show up }
     FLinePort68: array[TVideoRows] of Byte;
-    FRegisters: TCGARegisters;
-    FSelectedRegister: Byte;
     function GetLineBackgroundColor(ANumber: TVideoRows): TColor;
-    procedure SetRegisters(AValue: TCGARegisters);
-    procedure SetSelectedRegister(AValue: Byte);
   private
     FMemory: array[0..(MemorySize - 1)] of Byte;
     FIOBus: IIOBus;
@@ -176,8 +171,6 @@ type
     function GetBackgroundColor: TColor;
     function GetHorizRatrace: Boolean;
     function GetVertRetrace: Boolean;
-    property Registers: TCGARegisters read FRegisters write SetRegisters;
-    property SelectedRegister: Byte read FSelectedRegister write SetSelectedRegister;
   public
     property NmiTrigger: INmiTrigger read FNmiTrigger write FNmiTrigger;
     property DisplayType: TDisplayType read FDisplayType write SetDisplayType;
@@ -232,17 +225,6 @@ end;
 
 { TVideoController }
 
-procedure TVideoController.SetRegisters(AValue: TCGARegisters);
-begin
-  FRegisters := AValue;
-end;
-
-procedure TVideoController.SetSelectedRegister(AValue: Byte);
-begin
-  if FSelectedRegister = AValue then Exit;
-  FSelectedRegister := AValue;
-end;
-
 procedure TVideoController.ActivateTrap(
   const AOffset: Word; const AData: Byte = 0);
 begin
@@ -256,23 +238,25 @@ end;
 procedure TVideoController.RenderLine(ANumber: TVideoRows; out ALine: TScanLine);
 var
   I, J: Integer;
-  Addr, LineSegment: Word;
+  PixelAddr: Word;
   Data, Attr, P68: Byte;
   Palette: TPalette;
 begin
   P68 := FLinePort68[ANumber];
   Palette := FPalettes[P68];
-  LineSegment := ((P68 shr 6) and 1) shl 10;
 
-  Addr := ((ANumber shr 1) * 80);
-  if (Odd(ANumber)) then Inc(Addr, $2000);
-
-  Addr := (Addr + ((FRegisters[$0C] shl 8) or FRegisters[$0D]) shl 1) and $3FFF;
+  { No start address (CRTC R12/R13): the address counters D23-D25 reload
+    at HRTC from the '393 counters D20/D21, which can only be cleared
+    (HLPCNTRES, every frame). 3D4h/3D5h writes are just trapped to the BIOS }
+  PixelAddr :=
+    IfThen(P68.Bits[6], $4000, 0)
+    + IfThen(Odd(ANumber), $2000, 0)
+    + ((ANumber shr 1) * 80);
 
   I := Low(ALine);
   while I <= High(ALine) do
   begin
-    Data := FMemory[(LineSegment shl 4) + Addr];
+    Data := FMemory[PixelAddr];
 
     { D73 holds bit 7 of the byte for all its pixels; D1C gates it with COLEN }
     Attr := (Data shr 7) and FPort6ARegister.ColorEnable;
@@ -281,7 +265,7 @@ begin
     if FPort6ARegister.D7Enable = 0 then Data.Bits[7] := False;
 
     if P68.Bits[7] then
-      { Hi-res. Palette PROM: A1 = pixel, A0 = attribute (GetColor swaps the index bits) }
+      { Hi-res. Palette PROM: A1 = pixel, A0 = attribute }
       for J := 7 downto 0 do
       begin
         ALine[I] := Palette[((Data shr J) and 1) or (Attr shl 1)];
@@ -290,12 +274,12 @@ begin
     else
       for J := 3 downto 0 do
       begin
-        ALine[I] := Palette[(Data shr (J * 2)) and %11];
+        ALine[I] := Palette[(Data shr (J shl 1)) and %11];
         ALine[I + 1] := ALine[I];
         Inc(I, 2);
       end;
 
-    Inc(Addr);
+    Inc(PixelAddr);
   end;
 end;
 
@@ -527,16 +511,7 @@ begin
     $6A: Move(AData, FPort6ARegister, 1);
 
     $3D4..$3D5, $3D8..$3D9:
-      begin
-        case AAddress of
-          $3D4:
-            SelectedRegister := EnsureRange(
-              AData, Low(Registers), High(Registers));
-          $3D5: FRegisters[SelectedRegister] := AData;
-        else;
-        end;
-        ActivateTrap(Lo(AAddress) or $C000, AData);
-      end;
+      ActivateTrap(Lo(AAddress) or $C000, AData);
   end;
 end;
 
