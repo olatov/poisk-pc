@@ -92,15 +92,75 @@ type
 
       TTransferBuffer = class(TComponent)
       private
-        function GetEof: Boolean;
+        function GetEOF: Boolean;
       public
         Data: TBytes;
         Index: Integer;
         constructor Create(AOwner: TComponent; ACapacity: Integer); reintroduce;
-        property Eof: Boolean read GetEof;
-        procedure Reset;
+        procedure SetCapacity(ACapacity: Integer);
+        property EOF: Boolean read GetEOF;
         procedure Push(AValue: Byte);
         function Pop: Byte;
+      end;
+
+      TFloppyDrive = class(TComponent)
+      private
+        const
+          Geometry_2880K: TDiskGeometry = (
+            Cylinders: 80;
+            Heads: 2;
+            Sectors: 36;
+            SectorSize: 512;
+          );
+
+          Geometry_1440K: TDiskGeometry = (
+            Cylinders: 80;
+            Heads: 2;
+            Sectors: 18;
+            SectorSize: 512;
+          );
+
+          Geometry_1200K: TDiskGeometry = (
+            Cylinders: 80;
+            Heads: 2;
+            Sectors: 15;
+            SectorSize: 512;
+          );
+
+          Geometry_720K: TDiskGeometry = (
+            Cylinders: 80;
+            Heads: 2;
+            Sectors: 9;
+            SectorSize: 512;
+          );
+
+          Geometry_360K: TDiskGeometry = (
+            Cylinders: 40;
+            Heads: 2;
+            Sectors: 9;
+            SectorSize: 512;
+          );
+
+      private
+        FStream: TStream;
+        FTransferBuffer: TTransferBuffer;
+        FGeometry: TDiskGeometry;
+        function GetReady: Boolean;
+        procedure ReadSector;
+        procedure WriteSector;
+      public
+        property Ready: Boolean read GetReady;
+        property TransferBuffer: TTransferBuffer read FTransferBuffer;
+        property Geometry: TDiskGeometry read FGeometry;
+        constructor Create(AOwner: TComponent); override;
+        procedure BeginRead;
+        procedure BeginWrite;
+        function ReadByte: Byte;
+        procedure WriteByte(AData: Byte);
+        procedure SeekCHS(const ACylinder, AHead, ASector: Integer);
+        procedure SeekLBA(const ALBA: Integer);
+        procedure InsertDisk(AStream: TStream);
+        procedure EjectDisk;
       end;
 
     const
@@ -111,13 +171,7 @@ type
       IntrQIOPort = $C4;
       MotorIOPort = $C5;
 
-      Geometry: TDiskGeometry = (
-        Cylinders: 80;
-        Heads: 2;
-        Sectors: 9;
-        SectorSize: 512;
-      );
-      Drives = 2;
+      NumDrives = 2;
 
     procedure SetCurrentCommand(AValue: TCommand);
   private
@@ -125,26 +179,17 @@ type
     FCurrentCommand: TCommand;
     FCylinderRegister: Integer;
     FSectorRegister: Integer;
-    FDataRegister: Byte;
     FMotorRegister: Byte;
     FControlRegister: TControlRegister;
-    FDisks: array[0..Drives] of TStream;
-    FTransferBuffer: TTransferBuffer;
-    function GetCurrentDisk: TStream;
-    procedure SeekSector;
-    procedure SetTransferBuffer(AValue: TTransferBuffer);
+    FDrives: array[0..NumDrives] of TFloppyDrive;
+    function GetCurrentDrive: TFloppyDrive;
     procedure Step;
     property CurrentCommand: TCommand read FCurrentCommand write SetCurrentCommand;
     procedure WriteControlStat(AData: Byte);
     function ReadControlStat: Byte;
-    procedure ReadSector;
-    procedure WriteSector;
-    procedure ReadByte;
-    procedure WriteByte;
   public
-    property TransferBuffer: TTransferBuffer read FTransferBuffer write SetTransferBuffer;
     constructor Create(AOwner: TComponent); override;
-    property CurrentDisk: TStream read GetCurrentDisk;
+    property CurrentDrive: TFloppyDrive read GetCurrentDrive;
     procedure InsertDisk(ADrive: Integer; ADisk: TStream);
     procedure EjectDisk(ADrive: Integer);
     procedure Reset;
@@ -369,40 +414,20 @@ begin
   FCurrentCommand := AValue;
 end;
 
-function TFloppyDiskController.GetCurrentDisk: TStream;
+function TFloppyDiskController.GetCurrentDrive: TFloppyDrive;
 begin
   if FControlRegister.DriveSelect0 = 1 then
-    Result := FDisks[0]
+    Result := FDrives[0]
   else if FControlRegister.DriveSelect1 = 1 then
-    Result := FDisks[1]
+    Result := FDrives[1]
   else
     Result := Nil;
-end;
-
-procedure TFloppyDiskController.SeekSector;
-var
-  Sector, LogicalSector: Integer;
-begin
-  if not Assigned(CurrentDisk) then Exit;
-  Sector := EnsureRange(FSectorRegister, 1, Geometry.Sectors);
-
-  LogicalSector := FCylinderRegister * (Geometry.Heads * Geometry.Sectors)
-      + FControlRegister.HeadSelect * Geometry.Sectors
-      + Sector - 1;
-
-  CurrentDisk.Seek(Geometry.SectorSize * LogicalSector, soBeginning);
-end;
-
-procedure TFloppyDiskController.SetTransferBuffer(AValue: TTransferBuffer);
-begin
-  if FTransferBuffer = AValue then Exit;
-  FTransferBuffer := AValue;
 end;
 
 procedure TFloppyDiskController.Step;
 begin
   Inc(FCylinderRegister);
-  SeekSector;
+  CurrentDrive.SeekCHS(FCylinderRegister, FControlRegister.HeadSelect, FSectorRegister);
 end;
 
 procedure TFloppyDiskController.WriteControlStat(AData: Byte);
@@ -413,16 +438,17 @@ begin
     cmdSeek: begin end;
 
     cmdRead:
+      if CurrentDrive.Ready then
       begin
-        SeekSector;
-        TransferBuffer.Reset;
-        ReadSector;
+        CurrentDrive.SeekCHS(FCylinderRegister, FControlRegister.HeadSelect, FSectorRegister);
+        CurrentDrive.BeginRead;
       end;
 
     cmdWrite:
+      if CurrentDrive.Ready then
       begin
-        SeekSector;
-        TransferBuffer.Reset;
+        CurrentDrive.SeekCHS(FCylinderRegister, FControlRegister.HeadSelect, FSectorRegister);
+        CurrentDrive.BeginWrite;
       end;
 
     cmdStep:
@@ -444,58 +470,34 @@ begin
       Result := 1;
 
   else
-    Result.Bits[2] := Assigned(CurrentDisk)
-      and (CurrentDisk.Position <
-        (Geometry.Heads * Geometry.Sectors * Geometry.SectorSize));
+    Result.Bits[2] := Assigned(CurrentDrive) and CurrentDrive.Ready;
   end;
 end;
 
-procedure TFloppyDiskController.ReadSector;
-begin
-  if not Assigned(CurrentDisk) then Exit;
-  CurrentDisk.Read(TransferBuffer.Data[0], Length(TransferBuffer.Data));
-end;
-
-procedure TFloppyDiskController.WriteSector;
-begin
-  if not Assigned(CurrentDisk) then Exit;
-  CurrentDisk.Write(TransferBuffer.Data[0], Length(TransferBuffer.Data));
-end;
-
-procedure TFloppyDiskController.ReadByte;
-begin
-  if not Assigned(CurrentDisk) or (TransferBuffer.Eof) then Exit;
-  FDataRegister := TransferBuffer.Pop;
-end;
-
-procedure TFloppyDiskController.WriteByte;
-begin
-  if TransferBuffer.Eof then Exit;
-  TransferBuffer.Push(FDataRegister);
-  if TransferBuffer.Eof then WriteSector;
-end;
-
 constructor TFloppyDiskController.Create(AOwner: TComponent);
+var
+  I: Integer;
 begin
   inherited Create(AOwner);
-  TransferBuffer := TTransferBuffer.Create(Self, Geometry.SectorSize);
+
+  for I := 0 to High(FDrives) do
+    FDrives[I] := TFloppyDrive.Create(Self);
 end;
 
 procedure TFloppyDiskController.InsertDisk(ADrive: Integer; ADisk: TStream);
 begin
-  FDisks[ADrive] := ADisk;
-  ADisk.Position := 512 * 1000;
+  FDrives[ADrive].InsertDisk(ADisk);
 end;
 
 procedure TFloppyDiskController.EjectDisk(ADrive: Integer);
 begin
-  FDisks[ADrive] := Nil;
+  FDrives[ADrive].EjectDisk;
 end;
 
 procedure TFloppyDiskController.Reset;
 begin
-  if Assigned(CurrentDisk) then
-    CurrentDisk.Seek(0, soBeginning);
+  if Assigned(CurrentDrive) then
+    CurrentDrive.SeekCHS(0, 0, 1);
 end;
 
 function TFloppyDiskController.GetIOBus: IIOBus;
@@ -520,8 +522,6 @@ end;
 
 function TFloppyDiskController.OnIORead(
   ADevice: IIOBusDevice; AAddress: Word; out AData: Byte): Boolean;
-var
-  I: Integer;
 begin
   Result := False;
 
@@ -546,24 +546,17 @@ begin
 
     DataIOPort:
       begin
-        case CurrentCommand of
-          cmdRead:
-            begin
-              if not TransferBuffer.Eof then ReadByte;
-              AData := FDataRegister;
-            end;
-        end;
+        if CurrentCommand = cmdRead then
+          AData := CurrentDrive.ReadByte;
         Result := True;
       end;
 
     IntrQIOPort:
       begin
-        case CurrentCommand of
-          cmdRead, cmdWrite:
-            begin
-              AData := 0;
-              AData.Bits[0] := not TransferBuffer.Eof;
-            end;
+        if CurrentCommand in [cmdRead, cmdWrite] then
+        begin
+          AData := 0;
+          AData.Bits[0] := not CurrentDrive.TransferBuffer.EOF;
         end;
         Result := True;
       end;
@@ -587,15 +580,8 @@ begin
     SectorIOPort: FSectorRegister := AData;
 
     DataIOPort:
-      begin
-        case CurrentCommand of
-          cmdWrite:
-            begin
-              FDataRegister := AData;
-              WriteByte;
-            end;
-        end;
-      end;
+      if CurrentCommand = cmdWrite then
+        CurrentDrive.WriteByte(AData);
 
     IntrQIOPort:
       begin
@@ -608,7 +594,7 @@ end;
 
 { TFloppyDiskController.TTransferBuffer }
 
-function TFloppyDiskController.TTransferBuffer.GetEof: Boolean;
+function TFloppyDiskController.TTransferBuffer.GetEOF: Boolean;
 begin
   Result := Index > High(Data);
 end;
@@ -620,26 +606,115 @@ begin
   SetLength(Data, ACapacity);
 end;
 
-procedure TFloppyDiskController.TTransferBuffer.Reset;
+procedure TFloppyDiskController.TTransferBuffer.SetCapacity(ACapacity: Integer);
 begin
-  Index := 0;
+  SetLength(Data, ACapacity);
 end;
 
 procedure TFloppyDiskController.TTransferBuffer.Push(AValue: Byte);
 begin
-  if Eof then Exit;
+  if EOF then Exit;
   Data[Index] := AValue;
   Inc(Index);
 end;
 
 function TFloppyDiskController.TTransferBuffer.Pop: Byte;
 begin
-  if Eof then Exit(0);
+  if EOF then Exit(0);
   Result := Data[Index];
   Inc(Index);
 end;
 
-{ TFloppyDiskController }
+procedure TFloppyDiskController.TFloppyDrive.EjectDisk;
+begin
+  FStream := Nil;
+  FTransferBuffer.SetCapacity(0);
+end;
+
+function TFloppyDiskController.TFloppyDrive.GetReady: Boolean;
+begin
+  Result := Assigned(FStream);
+end;
+
+constructor TFloppyDiskController.TFloppyDrive.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FTransferBuffer := TTransferBuffer.Create(Self, 0);
+  FStream := Nil;
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.BeginRead;
+begin
+  ReadSector;
+  FTransferBuffer.Index := 0;
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.ReadSector;
+begin
+  FStream.Read(FTransferBuffer.Data[0], Geometry.SectorSize);
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.WriteSector;
+begin
+  FStream.Write(FTransferBuffer.Data[0], Geometry.SectorSize);
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.BeginWrite;
+begin
+  TransferBuffer.Index := 0;
+end;
+
+function TFloppyDiskController.TFloppyDrive.ReadByte: Byte;
+begin
+  if TransferBuffer.EOF then Exit($FF);
+  Result := TransferBuffer.Pop;
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.WriteByte(AData: Byte);
+begin
+  if TransferBuffer.EOF then Exit;
+  TransferBuffer.Push(AData);
+  if TransferBuffer.EOF then WriteSector;
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.SeekCHS(const ACylinder, AHead,
+  ASector: Integer);
+var
+  Cylinder, Sector, Head: Integer;
+begin
+  Cylinder := EnsureRange(ACylinder, 0, Geometry.Cylinders - 1);
+  Head := EnsureRange(AHead, 0, Geometry.Heads - 1);
+  Sector := EnsureRange(ASector, 1, Geometry.Sectors);
+
+  SeekLBA(
+    Cylinder * (Geometry.Heads * Geometry.Sectors)
+    + (Head * Geometry.Sectors)
+    + Sector - 1
+  );
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.SeekLBA(const ALBA: Integer);
+begin
+  if not Assigned(FStream) then Exit;
+  FStream.Position := EnsureRange(ALBA * Geometry.SectorSize, 0, FStream.Size - 1);
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.InsertDisk(AStream: TStream);
+begin
+  FStream := AStream;
+  if not Assigned(FStream) then Exit;
+
+  case (FStream.Size div 1024) of
+    2880: FGeometry := Geometry_2880K;
+    1440: FGeometry := Geometry_1440K;
+    1200: FGeometry := Geometry_1200K;
+     720: FGeometry := Geometry_720K;
+  else
+    FGeometry := Geometry_360K;
+  end;
+
+  FTransferBuffer.SetCapacity(Geometry.SectorSize);
+end;
 
 end.
 

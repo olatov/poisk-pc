@@ -407,7 +407,7 @@ begin
   FreeAndNil(FTapeStream);
 
   for DiskStream in FFloppyDiskStreams do
-    FreeAndNil(DiskStream);
+    DiskStream.Free;
 
   FreeAndNil(FKeyboardMap);
 
