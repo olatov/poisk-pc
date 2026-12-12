@@ -99,7 +99,7 @@ type
 
       TConfiguration = record
         RamSize: Integer;
-        { On-board RAM (KB), shared with the video controller }
+        { On-board RAM (KB) }
         OnboardRamSize: Integer;
         Revision: TBoardRevision;
         BiosRom, FdcRom, HdcRom: TBytes;
@@ -264,9 +264,9 @@ begin
   { SystemRam / ROM }
   Result.MemoryBus := TMemoryBus.Create(Result);
 
-  { System SystemRam = Total - 32 KB video }
+  { System SystemRam }
   SystemRam := TRamMemoryBlock.Create(
-    Result, 1024 * (Configuration.RamSize - 32), RamAddress);
+    Result, 1024 * Configuration.RamSize, RamAddress);
   Result.AddMemory(SystemRam);
 
   { Video }
@@ -280,7 +280,7 @@ begin
     bottom of the address space. RAM on expansion cards is not contended. }
   OnboardSize := Min(Configuration.OnboardRamSize, Configuration.RamSize);
   Result.MemoryBus.SetContended(
-    RamAddress, RamAddress + 1024 * (OnboardSize - 32) - 1, True);
+    RamAddress, RamAddress + 1024 * OnboardSize - 1, True);
   Result.MemoryBus.SetContended(
     VideoController.StartAddress, VideoController.EndAddress, True);
   Result.ClockSpeed := Settings.Machine.ClockSpeed;
@@ -1264,11 +1264,11 @@ var
   HasHardDisk: Boolean;
 begin
   { Defaults }
-  Result.OnboardRamSize := 128;
+  Result.OnboardRamSize := 96;
   if HasOption('model') then
     case GetOptionValue('model') of
-      '128': Result.OnboardRamSize := 128;
-      '512': Result.OnboardRamSize := 512;
+      '128': Result.OnboardRamSize := 96;
+      '512': Result.OnboardRamSize := 480;
     else
       raise Exception.CreateFmt(
         'Unknown model "%s" (expected 128 or 512)',
@@ -1284,7 +1284,7 @@ begin
 
   if HasOption('ramsize') then
     Result.RamSize := EnsureRange(
-      StrToIntDef(GetOptionValue('ramsize'), Result.OnboardRamSize), 32, 640);
+      StrToIntDef(GetOptionValue('ramsize'), Result.OnboardRamSize), 32, 736);
 
   if HasOption('revision') and
     not TryStrToBoardRevision(GetOptionValue('revision'), Result.Revision) then
