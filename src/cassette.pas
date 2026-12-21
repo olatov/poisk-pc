@@ -1,6 +1,7 @@
 unit Cassette;
 
 {$mode ObjFPC}{$H+}
+{$modeswitch AdvancedRecords}
 
 interface
 
@@ -10,9 +11,43 @@ uses
 
 type
 
+  { TTapeFilter }
+
+  { Prepares raw tape recordings for the zero-crossing detector: tracks and
+    removes the DC level, which may drift, and boosts the short "0" pulses,
+    which are weaker than "1"s on real tapes. The boost is symmetric in time,
+    so it doesn't shift the edges, and a clean signal keeps its timing. }
+  TTapeFilter = record
+  private
+    const
+      LevelFrequency = 50; { Hz, cutoff of the DC level tracker }
+      BoostSpan = 230E-6; { s, about a half-period of a "0" }
+      BoostGain = 2;
+      SmoothingSpan = 115E-6; { s, against the hiss brought up by the boost }
+      MaxSpan = 64; { samples }
+      HistorySize = 256; { power of 2, at least 3 * MaxSpan }
+    var
+      FPrimed: Boolean;
+      FLevel, FLevelRate: Double;
+      FBoostLength, FSmoothingLength: Integer;
+      FHistory: array[0..HistorySize - 1] of Double;
+      FPosition: Integer;
+    function Average(ADelay: Integer): Double;
+  public
+    procedure Reset(ASampleRate: Integer);
+    function Process(ASample: Double): Double;
+    { DC level, i.e. the sample value of silence }
+    property Level: Double read FLevel;
+  end;
+
   { TCassetteDrive }
 
   TCassetteDrive = class(TComponent, IIOBusDevice)
+  private
+    const
+      { Silence played after the end of the recording, s. It lets the filter
+        output its last samples and ends a pulse that the file cuts off }
+      RunOutTime = 0.01;
   private
     FIOBus: IIOBus;
     FTapeStream: TStream;
@@ -20,6 +55,8 @@ type
     FWavWriter: TWavWriter;
     FTapeIn, FTapeOut: Boolean;
     FLastSampleAge: Double;
+    FFilter: TTapeFilter;
+    FRunOutFrames: Integer;
     function GetLength: Double;
     function GetPosition: Double;
     function GetSampleRate: Integer;
@@ -54,6 +91,50 @@ type
 
 implementation
 
+{ TTapeFilter }
+
+procedure TTapeFilter.Reset(ASampleRate: Integer);
+begin
+  Self := Default(TTapeFilter);
+  if ASampleRate <= 0 then Exit;
+
+  FLevelRate := 1 - Exp(-2 * Pi * LevelFrequency / ASampleRate);
+  FBoostLength := EnsureRange(Round(BoostSpan * ASampleRate), 1, MaxSpan);
+  FSmoothingLength := EnsureRange(
+    Round(SmoothingSpan * ASampleRate), 1, MaxSpan);
+end;
+
+function TTapeFilter.Average(ADelay: Integer): Double;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := ADelay to ADelay + FSmoothingLength - 1 do
+    Result := Result + FHistory[(FPosition - I) and (HistorySize - 1)];
+  Result := Result / FSmoothingLength;
+end;
+
+function TTapeFilter.Process(ASample: Double): Double;
+var
+  Middle, Sides: Double;
+begin
+  { Start from the level of the first sample, so its offset is not a step }
+  if not FPrimed then
+  begin
+    FLevel := ASample;
+    FPrimed := True;
+  end;
+  FLevel := FLevel + FLevelRate * (ASample - FLevel);
+
+  FPosition := (FPosition + 1) and (HistorySize - 1);
+  FHistory[FPosition] := ASample - FLevel;
+
+  { The output lags by BoostSpan, to look equally far in both directions }
+  Middle := Average(FBoostLength);
+  Sides := (Average(0) + Average(2 * FBoostLength)) / 2;
+  Result := Middle + BoostGain * (Middle - Sides);
+end;
+
 { TCassetteDrive }
 
 procedure TCassetteDrive.LoadTape(ATapeStream: TStream);
@@ -61,6 +142,7 @@ begin
   FTapeStream := ATapeStream;
   FTapeStream.Seek(0, soBeginning);
   FWavReader.LoadFromStream(FTapeStream);
+  FFilter.Reset(FWavReader.Fmt.SampleRate);
 end;
 
 procedure TCassetteDrive.Play;
@@ -68,6 +150,7 @@ begin
   if not Assigned(FTapeStream) then Exit;
   State := csPlaying;
   FLastSampleAge := 0;
+  FRunOutFrames := 0;
 end;
 
 procedure TCassetteDrive.Record_;
@@ -105,7 +188,7 @@ procedure TCassetteDrive.Tick(const ADeltaTime: Double);
 var
   Buffer: array[1..4096] of Byte;
   FrameCount, FrameSize, ByteCount, ActualCount: Int64;
-  Sample: Integer;
+  Offset, Sample: Integer;
 begin
   case State of
     csPlaying:
@@ -123,34 +206,39 @@ begin
         ByteCount := FrameCount * FrameSize;
 
         ActualCount := FWavReader.ReadBuf(Buffer, ByteCount);
-        if ActualCount < ByteCount then
+
+        { Take the first channel of every whole frame read: the filter needs
+          all of them, the tape input keeps the state after the last one }
+        Offset := 1;
+        while Offset + FrameSize - 1 <= ActualCount do
         begin
-          { End of tape }
-          State := csStopped;
-          FLastSampleAge := 0;
+          case FWavReader.Fmt.BitsPerSample of
+            8: Sample := Buffer[Offset] - 128; { assume unsigned 8-bit }
+            16: { assume signed 16-bit }
+              Sample := Int16(Buffer[Offset] or (Buffer[Offset + 1] shl 8));
+          else
+            raise Exception.CreateFmt(
+              '%d-bit samples are not currently supported',
+              [FWavReader.Fmt.BitsPerSample]);
+          end;
+
+          FTapeIn := FFilter.Process(Sample) > 0;
+          Inc(Offset, FrameSize);
+          Dec(FrameCount);
         end;
 
-        { Take the first channel of the last whole frame read }
-        ActualCount := ActualCount - ActualCount mod FrameSize;
-        if ActualCount < FrameSize then Exit;
-        ActualCount := ActualCount - FrameSize + 1;
+        { End of tape }
+        while FrameCount > 0 do
+        begin
+          FTapeIn := FFilter.Process(FFilter.Level) > 0;
+          Dec(FrameCount);
+          Inc(FRunOutFrames);
+        end;
 
-        case FWavReader.fmt.BitsPerSample of
-          8:
-            begin
-              Sample := Buffer[ActualCount];
-              FTapeIn := Sample > 127; { assume unsigned 8-bit }
-            end;
-
-          16:
-            begin
-              Sample := Int16(Buffer[ActualCount] or (Buffer[ActualCount + 1] shl 8));
-              FTapeIn := Sample > 0; { assume signed 16-bit }
-            end;
-        else
-          raise Exception.CreateFmt(
-            '%d-bit samples are not currently supported',
-            [FWavReader.fmt.BitsPerSample]);
+        if FRunOutFrames > RunOutTime * FWavReader.Fmt.SampleRate then
+        begin
+          State := csStopped;
+          FLastSampleAge := 0;
         end;
       end;
 
@@ -209,6 +297,8 @@ begin
 
   for I := 1 to Trunc(AValue) do
     FWavReader.ReadBuf(Buffer[1], OneSec);
+
+  FFilter.Reset(Fmt.SampleRate);
 end;
 
 function TCassetteDrive.GetLength: Double;
