@@ -142,9 +142,19 @@ type
           );
 
       private
+        type
+          TTrackWriterState = (twsGap, twsIdField, twsDataField);
+      private
         FStream: TStream;
         FTransferBuffer: TTransferBuffer;
         FGeometry: TDiskGeometry;
+        { Write Track (format) parser state }
+        FTrackCylinder, FTrackHead: Integer;
+        FTrackState: TTrackWriterState;
+        FTrackSyncCount: Integer;
+        FTrackIdField: array[0..3] of Byte; { C, H, R, N }
+        FTrackIdIndex: Integer;
+        FTrackIdValid: Boolean;
         function GetReady: Boolean;
         procedure ReadSector;
         procedure WriteSector;
@@ -157,6 +167,8 @@ type
         procedure BeginWrite;
         function ReadByte: Byte;
         procedure WriteByte(AData: Byte);
+        procedure BeginWriteTrack(const ACylinder, AHead: Integer);
+        procedure WriteTrackByte(AData: Byte);
         procedure SeekCHS(const ACylinder, AHead, ASector: Integer);
         procedure SeekLBA(const ALBA: Integer);
         procedure InsertDisk(AStream: TStream);
@@ -451,6 +463,11 @@ begin
         CurrentDrive.BeginWrite;
       end;
 
+    cmdWrTrack:
+      if CurrentDrive.Ready then
+        CurrentDrive.BeginWriteTrack(
+          FCylinderRegister, FControlRegister.HeadSelect);
+
     cmdStep:
       Step;
   end;
@@ -461,9 +478,10 @@ begin
   Result := 0;
 
   case CurrentCommand of
-    cmdRead, cmdWrite:
+    cmdRead, cmdWrite, cmdWrTrack:
       begin
-        { If timeout then set bit 2 }
+        { Type II/III status: bit 2 is Lost Data, so it must stay clear.
+          If timeout then set bit 2 }
       end;
 
     cmdStep:
@@ -553,11 +571,11 @@ begin
 
     IntrQIOPort:
       begin
+        AData := 0;
         if CurrentCommand in [cmdRead, cmdWrite] then
-        begin
-          AData := 0;
-          AData.Bits[0] := not CurrentDrive.TransferBuffer.EOF;
-        end;
+          AData.Bits[0] := not CurrentDrive.TransferBuffer.EOF
+        else if CurrentCommand = cmdWrTrack then
+          AData.Bits[0] := True; { Busy until the status is read }
         Result := True;
       end;
 
@@ -581,7 +599,9 @@ begin
 
     DataIOPort:
       if CurrentCommand = cmdWrite then
-        CurrentDrive.WriteByte(AData);
+        CurrentDrive.WriteByte(AData)
+      else if (CurrentCommand = cmdWrTrack) and CurrentDrive.Ready then
+        CurrentDrive.WriteTrackByte(AData);
 
     IntrQIOPort:
       begin
@@ -675,6 +695,86 @@ begin
   if TransferBuffer.EOF then Exit;
   TransferBuffer.Push(AData);
   if TransferBuffer.EOF then WriteSector;
+end;
+
+procedure TFloppyDiskController.TFloppyDrive.BeginWriteTrack(
+  const ACylinder, AHead: Integer);
+begin
+  FTrackCylinder := ACylinder;
+  FTrackHead := AHead;
+  FTrackState := twsGap;
+  FTrackSyncCount := 0;
+  FTrackIdValid := False;
+end;
+
+{
+  Write Track receives the raw MFM byte stream of a whole track, gaps included.
+  Only the address marks matter for a sector image: F5 (written as sync A1)
+  followed by FE starts an ID field (C, H, R, N), F5 followed by FB/F8 starts
+  the data field of the last ID seen. The data field is stored in the image at
+  the physical cylinder/head the head is on, sector R. Everything else
+  (gaps, sync zeros, index mark, F7 = CRC) is dropped.
+}
+procedure TFloppyDiskController.TFloppyDrive.WriteTrackByte(AData: Byte);
+var
+  SectorSize: Integer;
+begin
+  case FTrackState of
+    twsGap:
+      if AData = $F5 then
+        Inc(FTrackSyncCount)
+      else
+      begin
+        if FTrackSyncCount > 0 then
+          case AData of
+            $FE:
+              begin
+                FTrackState := twsIdField;
+                FTrackIdIndex := 0;
+              end;
+
+            $F8..$FB:
+              if FTrackIdValid then
+              begin
+                SeekCHS(FTrackCylinder, FTrackHead, FTrackIdField[2]);
+                FTransferBuffer.Index := 0;
+                FTrackState := twsDataField;
+              end;
+          end;
+        FTrackSyncCount := 0;
+      end;
+
+    twsIdField:
+      begin
+        FTrackIdField[FTrackIdIndex] := AData;
+        Inc(FTrackIdIndex);
+        if FTrackIdIndex > High(FTrackIdField) then
+        begin
+          SectorSize := 128 shl (FTrackIdField[3] and 3);
+          FTrackIdValid := InRange(FTrackIdField[2], 1, Geometry.Sectors)
+            and (SectorSize = Geometry.SectorSize)
+            and InRange(FTrackCylinder, 0, Geometry.Cylinders - 1)
+            and InRange(FTrackHead, 0, Geometry.Heads - 1);
+          FTrackState := twsGap;
+        end;
+      end;
+
+    twsDataField:
+      begin
+        { In MFM Write Track, F5/F6 are written as A1/C2 sync marks }
+        case AData of
+          $F5: AData := $A1;
+          $F6: AData := $C2;
+        end;
+        FTransferBuffer.Push(AData);
+        if FTransferBuffer.EOF then
+        begin
+          WriteSector;
+          FTrackIdValid := False;
+          FTrackState := twsGap;
+        end;
+      end;
+  end;
 end;
 
 procedure TFloppyDiskController.TFloppyDrive.SeekCHS(const ACylinder, AHead,
